@@ -6,7 +6,9 @@
 #   OSC 133 C     command submitted (preexec)
 #   OSC 133 D;n   command finished with exit code n (precmd)
 #   OSC 7         current folder
-#   OSC 7777      Coral's own key=value channel: cmd, dur_ms
+#   OSC 7777      Coral's own key=value channel: cmd, dur_ms, and path and
+#                 names (aliases, functions, builtins) when they change, so
+#                 the editor can underline commands that do not exist
 #
 # It never edits your dotfiles. Opt out with `shell_integration = false` in
 # Coral's config, or source this file by hand (e.g. over SSH).
@@ -46,6 +48,19 @@ _coral_report_cwd() {
   builtin print -rn -- $'\e]7;file://'"${HOST}${out}"$'\a'
 }
 
+builtin typeset -g _coral_names_sig=""
+
+# Tells Coral what can run here. Only sent when something changed.
+_coral_report_names() {
+  builtin local sig="$PATH|${#aliases}|${#functions}|${#builtins}"
+  [[ $sig == $_coral_names_sig ]] && builtin return
+  _coral_names_sig=$sig
+  _coral_meta path "$PATH"
+  builtin local -a names
+  names=(${(k)aliases} ${(k)functions:#_*} ${(k)builtins} ${(k)reswords})
+  _coral_meta names "${(j: :)names}"
+}
+
 _coral_precmd() {
   builtin local ret=$?
   if (( _coral_state == 2 )); then
@@ -55,6 +70,7 @@ _coral_precmd() {
   fi
   _coral_state=1
   _coral_report_cwd
+  _coral_report_names
   # The prompt starts here. Printed now rather than put in PS1, so prompt
   # frameworks that rebuild PS1 on every prompt (powerlevel10k, starship)
   # cannot drop it.

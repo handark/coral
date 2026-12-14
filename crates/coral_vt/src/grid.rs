@@ -93,6 +93,18 @@ pub struct GridSnapshot {
     pub fed_at: Instant,
     /// Command blocks from shell integration, oldest first, screen rows.
     pub blocks: std::sync::Arc<Vec<crate::BlockInfo>>,
+    /// What the shell integration said about the shell's commands.
+    pub shell: std::sync::Arc<ShellInfo>,
+}
+
+/// The shell's PATH and the aliases, functions and builtins it knows, so the
+/// editor can tell a typo from a real command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellInfo {
+    pub path: Option<String>,
+    pub names: Vec<String>,
+    /// Bumped on every change.
+    pub generation: u64,
 }
 
 impl GridSnapshot {

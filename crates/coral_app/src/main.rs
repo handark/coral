@@ -3,10 +3,12 @@
 mod actions;
 mod git;
 mod history;
+mod history_panel;
 mod input;
 mod paint;
 mod palette;
 mod pane_tree;
+mod prompt;
 mod session_store;
 mod terminal_view;
 mod workspace;
@@ -53,6 +55,7 @@ shell = ""            # vacío: tu $SHELL
 copy_on_select = false
 option_as_meta = false  # true: Option envía Meta (ESC) en vez de @ # | [ ] { }
 shell_integration = true  # bloques, código de salida y carpeta (no toca tus dotfiles)
+editor = true             # editor propio en el prompt: colores, Tab, sugerencias y Ctrl+R
 "#;
 
 fn open_workspace(
@@ -109,6 +112,7 @@ fn main() {
         Err(e) => (Config::default(), Some(e)),
     };
     let restore = session_store::load(&session_store::default_path());
+    history::init();
 
     gpui_platform::application().run(move |cx: &mut App| {
         act::bind_keys(cx);
@@ -201,14 +205,35 @@ fn main() {
                     .map(|n| n.trim().to_owned())
                     .filter(|n| !n.is_empty())
                     .collect();
+                let t0 = std::time::Instant::now();
                 for name in steps {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(900))
-                        .await;
+                    // `wait:2.5` pauses longer, e.g. for a slow shell start.
+                    let pause = name
+                        .strip_prefix("wait:")
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .map_or(Duration::from_millis(900), Duration::from_secs_f64);
+                    cx.background_executor().timer(pause).await;
+                    if std::env::var_os("CORAL_DEMO_LOG").is_some() {
+                        eprintln!("demo {:?} {name}", t0.elapsed());
+                    }
+                    if name.starts_with("wait:") {
+                        continue;
+                    }
                     cx.update(|cx| {
                         let Some(w) = workspaces(cx).into_iter().next() else {
                             return;
                         };
+                        if name.starts_with("type:") || name.starts_with("key:") {
+                            let _ = w.update(cx, |ws, window, cx| {
+                                ws.demo_step(&name, cx);
+                                window.refresh();
+                            });
+                            return;
+                        }
+                        if name == "refresh" {
+                            let _ = w.update(cx, |_, window, _| window.refresh());
+                            return;
+                        }
                         if let Some(cmd) = name.strip_prefix("$ ") {
                             let _ = w.update(cx, |ws, _, cx| ws.type_into_focused(cmd, cx));
                             return;

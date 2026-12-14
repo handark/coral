@@ -14,5 +14,5 @@ pub mod marks;
 mod vt;
 
 pub use blocks::BlockInfo;
-pub use grid::{Cell, CellFlags, CursorShape, GridSnapshot, ScreenPoint};
+pub use grid::{Cell, CellFlags, CursorShape, GridSnapshot, ScreenPoint, ShellInfo};
 pub use vt::{PtyWriter, SelectUnit, Vt, scrollback_bytes};

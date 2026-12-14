@@ -289,6 +289,13 @@ impl Workspace {
         }
     }
 
+    /// A scripted keyboard step in the focused pane (see `demo_step`).
+    pub fn demo_step(&self, step: &str, cx: &mut Context<Self>) {
+        if let Some(v) = self.focused_view() {
+            v.update(cx, |t, cx| t.demo_step(step, cx));
+        }
+    }
+
     /// Types a command and Enter into the focused pane (scripted demos).
     pub fn type_into_focused(&self, text: &str, cx: &mut Context<Self>) {
         if let Some(v) = self.focused_view() {

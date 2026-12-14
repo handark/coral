@@ -711,6 +711,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "coral_config",
+ "coral_editor",
  "coral_history",
  "coral_search",
  "coral_terminal",
@@ -724,6 +725,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "unicode-width",
 ]
 
 [[package]]
@@ -734,6 +736,14 @@ dependencies = [
  "notify",
  "serde",
  "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "coral_editor"
+version = "0.0.1"
+dependencies = [
+ "dirs",
+ "serde_json",
 ]
 
 [[package]]

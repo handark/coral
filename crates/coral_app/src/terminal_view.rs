@@ -24,8 +24,10 @@ use gpui::{
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::actions as act;
+use crate::history_panel::HistoryPanel;
 use crate::input::{KeyMods, Route, route};
 use crate::paint::{self, Layout, Overlays, rgb, rgba};
+use crate::prompt::{EditorPaint, Effect, PromptEditor};
 
 const THEME: &Theme = &CORAL_DARK;
 const UI_FONT: &str = ".SystemUIFont";
@@ -104,6 +106,13 @@ pub struct TerminalView {
     hovered_block: Option<u64>,
     /// Newest finished block already written to history.
     recorded_block: u64,
+    editor: PromptEditor,
+    /// Where the editor was drawn last, for clicks and the Tab menu.
+    editor_paint: Option<EditorPaint>,
+    /// Last place the shell left its cursor at the prompt.
+    editor_anchor: (u16, u16),
+    history_panel: Option<HistoryPanel>,
+    _commands_task: Option<gpui::Task<()>>,
     _frames: gpui::Task<()>,
     _ticker: gpui::Task<()>,
 }
@@ -138,6 +147,11 @@ impl TerminalView {
                 eprintln!("coral: sin integración con el shell: {e}");
             }
         }
+        let start_dir = opts
+            .cwd
+            .clone()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| "/".into());
         let session = Session::spawn(opts, move || {
             // One wake-up in flight at a time; the UI takes the newest frame.
             if !pending_vt.swap(true, Ordering::AcqRel) {
@@ -192,6 +206,11 @@ impl TerminalView {
             selected_block: None,
             hovered_block: None,
             recorded_block: 0,
+            editor: PromptEditor::new(start_dir),
+            editor_paint: None,
+            editor_anchor: (0, 0),
+            history_panel: None,
+            _commands_task: None,
             _frames: frames,
             _ticker: ticker,
         }
@@ -273,8 +292,28 @@ impl TerminalView {
     // ---- keyboard -------------------------------------------------------
 
     fn on_key(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.pull_snapshot();
+        self.sync_editor(cx);
         let ks = &ev.keystroke;
         let m = ks.modifiers;
+        let mods = KeyMods {
+            ctrl: m.control,
+            alt: m.alt,
+            shift: m.shift,
+            cmd: m.platform,
+        };
+        if self.history_panel.is_some() {
+            if self.history_key(&ks.key, mods, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.find.is_none() && self.editing() {
+            if self.editor_key(&ks.key, mods, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.find.is_some() && !m.platform {
             if self.find_key(&ks.key, m.shift, m.alt, cx) {
                 cx.stop_propagation();
@@ -287,12 +326,6 @@ impl TerminalView {
             return;
         }
         let app_cursor = self.snapshot.as_ref().is_some_and(|s| s.app_cursor);
-        let mods = KeyMods {
-            ctrl: m.control,
-            alt: m.alt,
-            shift: m.shift,
-            cmd: m.platform,
-        };
         match route(
             &ks.key,
             ks.key_char.as_deref(),
@@ -352,6 +385,23 @@ impl TerminalView {
         let Some(p) = self.screen_point(col, row) else {
             return;
         };
+        // Clicks on the command being typed move its cursor.
+        if self.editing()
+            && let Some(paint) = &self.editor_paint
+            && row >= 0
+            && let Some(&(_, start)) = paint.rows.iter().find(|r| i32::from(r.0) == row)
+            && col >= start
+            && let Some(off) = paint.offset_at(col, row as u16)
+        {
+            match ev.click_count {
+                1 => self.editor.buf.move_to(off, ev.modifiers.shift),
+                2 => self.editor.buf.select_word_at(off),
+                _ => self.editor.buf.select_all(),
+            }
+            self.editor.menu = None;
+            cx.notify();
+            return;
+        }
         // A click on a command's bar in the left margin selects the block.
         if ev.position.x < layout.origin.x
             && let Some(id) = self.block_at(p.row).map(|b| b.id)
@@ -493,6 +543,12 @@ impl TerminalView {
     // ---- actions --------------------------------------------------------
 
     fn copy(&mut self, _: &act::Copy, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing()
+            && let Some(t) = self.editor.buf.selected_text()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(t.to_owned()));
+            return;
+        }
         if let Some(text) = self.session.selection_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -511,11 +567,22 @@ impl TerminalView {
             self.run_search(cx);
             return;
         }
+        if self.editing() {
+            self.editor.insert(&text.replace("\r\n", "\n"));
+            self.editor_touched();
+            cx.notify();
+            return;
+        }
         let bracketed = self.snapshot.as_ref().is_some_and(|s| s.bracketed_paste);
         self.send_input(&paste::encode(&text, bracketed));
     }
 
     fn select_all(&mut self, _: &act::SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing() && !self.editor.buf.is_empty() {
+            self.editor.buf.select_all();
+            cx.notify();
+            return;
+        }
         self.session.select_all();
         self.has_selection = true;
         cx.notify();
@@ -578,6 +645,169 @@ impl TerminalView {
 
     fn font_reset(&mut self, _: &act::ResetFontSize, _w: &mut Window, cx: &mut Context<Self>) {
         self.zoom(0.0, cx);
+    }
+
+    // ---- command editor -------------------------------------------------
+
+    /// True while the shell waits at its prompt and our editor takes keys.
+    /// Takes the newest screen from the shell, so a key pressed before the
+    /// next frame is drawn still sees whether the prompt is up.
+    fn pull_snapshot(&mut self) {
+        if let Some(s) = self.session.take_snapshot() {
+            self.snapshot = Some(Rc::new(s));
+        }
+    }
+
+    fn editing(&self) -> bool {
+        if !(self.config.terminal.editor && self.config.terminal.shell_integration) {
+            return false;
+        }
+        let Some(snap) = self.snapshot.as_deref() else {
+            return false;
+        };
+        !snap.alt_screen && snap.blocks.last().is_some_and(|b| b.output_row.is_none())
+    }
+
+    /// After an edit: back to the live screen, new commands if the shell
+    /// told us about them.
+    fn editor_touched(&mut self) {
+        if self.snapshot.as_ref().is_some_and(|s| !s.at_bottom()) {
+            self.session.scroll_to_bottom();
+        }
+        if self.has_selection {
+            self.session.clear_selection();
+            self.has_selection = false;
+        }
+        self.selected_block = None;
+    }
+
+    fn editor_key(&mut self, key: &str, mods: KeyMods, cx: &mut Context<Self>) -> bool {
+        if mods.cmd && key == "x" {
+            if let Some(t) = self.editor.buf.selected_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(t.to_owned()));
+                self.editor.buf.backspace();
+                cx.notify();
+            }
+            return true;
+        }
+        let recent = crate::history::recent();
+        let Some(effect) = self.editor.key(key, mods, &recent) else {
+            return false;
+        };
+        match effect {
+            Effect::Redraw => self.editor_touched(),
+            Effect::Submit(text) => {
+                self.editor_touched();
+                self.submit(&text);
+            }
+            Effect::Send(bytes) => {
+                self.editor_touched();
+                self.session.type_input(&bytes);
+            }
+            Effect::OpenHistory => self.open_history(),
+        }
+        cx.notify();
+        true
+    }
+
+    /// Hands a whole command to the shell, as if typed and Enter pressed.
+    fn submit(&mut self, text: &str) {
+        let bracketed = self.snapshot.as_ref().is_some_and(|s| s.bracketed_paste);
+        // Ctrl+U first, in case anything was typed into zle before.
+        let mut bytes = vec![0x15];
+        if !text.is_empty() {
+            bytes.extend(paste::encode(text, bracketed));
+        }
+        bytes.push(b'\r');
+        self.session.type_input(&bytes);
+    }
+
+    fn open_history(&mut self) {
+        let cwd = self
+            .snapshot
+            .as_deref()
+            .and_then(|s| s.blocks.last())
+            .and_then(|b| b.cwd.as_deref())
+            .map(file_url_path)
+            .unwrap_or_else(|| self.editor.cwd.to_string_lossy().into_owned());
+        let query = self
+            .editor
+            .buf
+            .text()
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_owned();
+        self.history_panel = Some(HistoryPanel::new(cwd, query));
+    }
+
+    fn history_key(&mut self, key: &str, mods: KeyMods, cx: &mut Context<Self>) -> bool {
+        let Some(p) = self.history_panel.as_mut() else {
+            return false;
+        };
+        match key {
+            "escape" => self.history_panel = None,
+            "c" | "g" if mods.ctrl => self.history_panel = None,
+            "up" => p.step(false),
+            "down" => p.step(true),
+            "r" if mods.ctrl => p.step(true),
+            "p" if mods.ctrl => p.step(false),
+            "n" if mods.ctrl => p.step(true),
+            "tab" => p.toggle_scope(),
+            "backspace" => p.backspace(mods.alt || mods.cmd),
+            "enter" => {
+                let chosen = p.chosen().map(|e| e.command.clone());
+                self.history_panel = None;
+                if let Some(cmd) = chosen {
+                    if mods.cmd {
+                        self.editor.reset();
+                        self.submit(&cmd);
+                    } else {
+                        self.editor.buf.set_text(&cmd);
+                        self.editor.menu = None;
+                    }
+                    self.editor_touched();
+                }
+            }
+            _ if mods.cmd || mods.ctrl => return false,
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// Keeps the editor's folder and known commands in step with the shell.
+    fn sync_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        if let Some(cwd) = snap.blocks.last().and_then(|b| b.cwd.as_deref()) {
+            let dir = std::path::PathBuf::from(file_url_path(cwd));
+            if dir != self.editor.cwd && dir.is_dir() {
+                self.editor.cwd = dir;
+            }
+        }
+        let shell = snap.shell.clone();
+        if shell.generation > 0 && self.editor.wants_commands(shell.generation) {
+            self.editor.commands_generation = shell.generation;
+            let task = cx.background_spawn(async move {
+                crate::prompt::build_commands(shell.path.as_deref(), &shell.names)
+            });
+            self._commands_task = Some(cx.spawn(async move |this, cx| {
+                let set = task.await;
+                let _ = this.update(cx, |v, cx| {
+                    v.editor.commands = Arc::new(set);
+                    cx.notify();
+                });
+            }));
+        }
+        if !self.editing() {
+            if !self.editor.buf.is_empty() || self.editor.menu.is_some() {
+                // A command started some other way (e.g. from another key).
+                self.editor.reset();
+            }
+            self.history_panel = None;
+        }
     }
 
     // ---- blocks ---------------------------------------------------------
@@ -729,8 +959,42 @@ impl TerminalView {
 
     /// Types `text` and Enter, as if the user had.
     pub fn type_line(&mut self, text: &str) {
+        if self.editing() {
+            self.editor.reset();
+            self.submit(text);
+            return;
+        }
         self.send_input(text.as_bytes());
         self.send_input(b"\r");
+    }
+
+    /// Scripted user tests: `type:git ch` types into the editor and
+    /// `key:ctrl-r` presses a key, as if from the keyboard.
+    pub fn demo_step(&mut self, step: &str, cx: &mut Context<Self>) {
+        self.pull_snapshot();
+        self.sync_editor(cx);
+        if let Some(t) = step.strip_prefix("type:") {
+            self.insert_text(t, cx);
+        } else if let Some(k) = step.strip_prefix("key:") {
+            let mut mods = KeyMods::default();
+            let mut key = k;
+            while let Some((m, rest)) = key.split_once('-').filter(|(_, r)| !r.is_empty()) {
+                match m {
+                    "ctrl" => mods.ctrl = true,
+                    "alt" => mods.alt = true,
+                    "shift" => mods.shift = true,
+                    "cmd" => mods.cmd = true,
+                    _ => break,
+                }
+                key = rest;
+            }
+            if self.history_panel.is_some() {
+                self.history_key(key, mods, cx);
+            } else if self.editing() {
+                self.editor_key(key, mods, cx);
+            }
+        }
+        cx.notify();
     }
 
     fn rerun_block(&mut self, b: &BlockInfo) {
@@ -878,6 +1142,434 @@ impl TerminalView {
         )
     }
 
+    /// Pixel position of a viewport cell, relative to the grid element.
+    fn cell_pos(&self, col: u16, row: u16) -> (Pixels, Pixels) {
+        let l = *self.layout.borrow();
+        (
+            l.origin.x - l.bounds.origin.x + l.cell_w * f32::from(col),
+            l.origin.y - l.bounds.origin.y + l.cell_h * f32::from(row),
+        )
+    }
+
+    /// Text with some characters (by char index) drawn in the accent color.
+    fn highlighted(text: &str, matched: &[usize], base: gpui::Rgba, hit: gpui::Rgba) -> gpui::Div {
+        let mut row = div().flex().flex_none().whitespace_nowrap();
+        let mut run = String::new();
+        let mut run_hit = false;
+        let flush = |row: gpui::Div, run: &mut String, is_hit: bool| {
+            if run.is_empty() {
+                return row;
+            }
+            let t = std::mem::take(run);
+            row.child(
+                div()
+                    .text_color(if is_hit { hit } else { base })
+                    .when(is_hit, |d| d.font_weight(FontWeight::BOLD))
+                    .child(t),
+            )
+        };
+        for (i, ch) in text.chars().enumerate() {
+            let h = matched.contains(&i);
+            if h != run_hit {
+                row = flush(row, &mut run, run_hit);
+                run_hit = h;
+            }
+            run.push(ch);
+        }
+        flush(row, &mut run, run_hit)
+    }
+
+    /// The Tab menu, under the cursor (or above it near the bottom).
+    fn completion_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let menu = self.editor.menu.as_ref()?;
+        let paint = self.editor_paint.as_ref()?;
+        let ui = THEME.ui;
+        let r = THEME.radii;
+        let l = *self.layout.borrow();
+        let items = &menu.completion.items;
+        const VISIBLE: usize = 9;
+        let row_h = 26.0;
+        let first = menu.selected.saturating_sub(VISIBLE - 1);
+        let shown = items.len().min(VISIBLE);
+        let height = px(row_h * shown as f32 + 8.0 + 24.0);
+        // Start the menu where the word being completed starts.
+        let word_start = menu.completion.range.start;
+        let (wc, wr) = paint
+            .hits
+            .iter()
+            .find(|h| h.2 >= word_start)
+            .map_or(paint.cursor, |h| (h.0, h.1));
+        let (x, y) = self.cell_pos(wc, wr);
+        let below = y + l.cell_h + height < l.bounds.size.height;
+        let top = if below {
+            y + l.cell_h + px(4.0)
+        } else {
+            y - height - px(4.0)
+        };
+        let left = (x - px(34.0)).max(px(8.0));
+        let selected_detail = items
+            .get(menu.selected)
+            .map(|c| crate::prompt::kind_badge(c.kind).1);
+        let mut list = div().flex().flex_col().p(px(4.0));
+        for (i, c) in items.iter().enumerate().skip(first).take(VISIBLE) {
+            let on = i == menu.selected;
+            let (badge, _) = crate::prompt::kind_badge(c.kind);
+            let badge_color = match c.kind {
+                coral_editor::complete::CandKind::Dir => ui.focus,
+                coral_editor::complete::CandKind::Branch
+                | coral_editor::complete::CandKind::Tag => ui.success,
+                coral_editor::complete::CandKind::Script
+                | coral_editor::complete::CandKind::Target => ui.warning,
+                coral_editor::complete::CandKind::Command => ui.accent,
+                _ => ui.text_muted,
+            };
+            list = list.child(
+                div()
+                    .id(("cmp", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .h(px(row_h))
+                    .px(px(8.0))
+                    .rounded(px(r.icon))
+                    .when(on, |d| d.bg(rgb(ui.accent_bg)))
+                    .hover(|d| d.bg(rgb(ui.bg_surface)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(16.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(badge_color, 0.16))
+                            .text_color(rgb(badge_color))
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::BOLD)
+                            .child(badge),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .font_family(self.config.font.family.clone())
+                            .text_size(px(13.0))
+                            .child(Self::highlighted(
+                                &c.label,
+                                &c.matched,
+                                rgb(if on { ui.text_primary } else { ui.text_body }),
+                                rgb(ui.accent_fg),
+                            )),
+                    )
+                    .when(!c.detail.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .max_w(px(220.0))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_size(px(11.5))
+                                .text_color(rgb(ui.text_muted))
+                                .child(c.detail.clone()),
+                        )
+                    })
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if let Some(m) = v.editor.menu.as_mut() {
+                            m.selected = i;
+                        }
+                        let recent = crate::history::recent();
+                        let mods = KeyMods::default();
+                        v.editor.key("enter", mods, &recent);
+                        cx.notify();
+                    })),
+            );
+        }
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(24.0))
+            .px(px(12.0))
+            .border_t_1()
+            .border_color(rgb(ui.track))
+            .text_size(px(11.0))
+            .text_color(rgb(ui.text_muted))
+            .child(format!(
+                "{} de {}{}",
+                menu.selected + 1,
+                items.len(),
+                selected_detail
+                    .map(|d| format!(" · {d}"))
+                    .unwrap_or_default()
+            ))
+            .child(div().flex_1())
+            .child("⇥ siguiente · ↩ elegir · esc cerrar");
+        Some(
+            div()
+                .absolute()
+                .top(top)
+                .left(left)
+                .w(px(440.0))
+                .occlude()
+                .flex()
+                .flex_col()
+                .bg(rgba(ui.bg_raised, 0.98))
+                .border_1()
+                .border_color(rgb(ui.track))
+                .rounded(px(r.control))
+                .shadow_lg()
+                .font_family(UI_FONT)
+                .child(list)
+                .child(footer),
+        )
+    }
+
+    /// The Ctrl+R panel, right above the prompt.
+    fn history_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let p = self.history_panel.as_ref()?;
+        let ui = THEME.ui;
+        let r = THEME.radii;
+        let l = *self.layout.borrow();
+        let (_, cursor_y) = self.cell_pos(0, self.editor_anchor.1);
+        const VISIBLE: usize = 10;
+        let row_h = 30.0;
+        let height = px(48.0 + row_h * VISIBLE as f32 + 30.0);
+        let space_above = cursor_y;
+        let top = if space_above > height + px(8.0) {
+            cursor_y - height - px(6.0)
+        } else {
+            (cursor_y + l.cell_h + px(6.0)).min((l.bounds.size.height - height).max(px(8.0)))
+        };
+        let list = p.list();
+        let first = p.selected.saturating_sub(VISIBLE - 1);
+        let mono = self.config.font.family.clone();
+        let mut rows = div()
+            .flex()
+            .flex_col()
+            .p(px(4.0))
+            .h(px(row_h * VISIBLE as f32 + 8.0));
+        if p.hits.is_empty() {
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h_full()
+                    .text_size(px(13.0))
+                    .text_color(rgb(ui.text_muted))
+                    .child(if list.is_empty() && p.here_only {
+                        "Todavía no has ejecutado comandos en esta carpeta. Pulsa ⇥ para buscar en todo."
+                    } else if list.is_empty() {
+                        "El historial está vacío. Los comandos aparecerán aquí cuando los ejecutes."
+                    } else {
+                        "Ningún comando coincide."
+                    }),
+            );
+        }
+        for (pos, (i, matched)) in p.hits.iter().enumerate().skip(first).take(VISIBLE) {
+            let Some(e) = list.get(*i) else { continue };
+            let on = pos == p.selected;
+            let first_line = e.command.lines().next().unwrap_or("");
+            let more = e.command.contains('\n');
+            let (icon, icon_color) = match e.exit {
+                Some(0) => ("✓", ui.success),
+                Some(_) => ("✕", ui.danger),
+                None => ("·", ui.text_muted),
+            };
+            let mut meta: Vec<String> = Vec::new();
+            if !p.here_only
+                && let Some(c) = e.cwd.as_deref()
+            {
+                meta.push(tildify(std::path::Path::new(c)));
+            }
+            if let Some(code) = e.exit.filter(|c| *c != 0) {
+                meta.push(format!("código {code}"));
+            }
+            if let Some(ms) = e.duration_ms.filter(|ms| *ms >= 1000) {
+                meta.push(short_duration(Duration::from_millis(ms)));
+            }
+            let when = crate::history_panel::ago(e.started_at);
+            if !when.is_empty() {
+                meta.push(when);
+            }
+            rows = rows.child(
+                div()
+                    .id(("hist", pos))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .h(px(row_h))
+                    .px(px(10.0))
+                    .rounded(px(r.icon))
+                    .when(on, |d| d.bg(rgb(ui.accent_bg)))
+                    .hover(|d| d.bg(rgb(ui.bg_surface)))
+                    .child(
+                        div()
+                            .w(px(12.0))
+                            .flex_none()
+                            .text_color(rgb(icon_color))
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(12.0))
+                            .child(icon),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .font_family(mono.clone())
+                            .text_size(px(13.0))
+                            .child(Self::highlighted(
+                                first_line,
+                                matched,
+                                rgb(if on { ui.text_primary } else { ui.text_body }),
+                                rgb(ui.accent_fg),
+                            ))
+                            .when(more, |d| {
+                                d.child(div().pl(px(4.0)).text_color(rgb(ui.text_muted)).child("…"))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(300.0))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_size(px(11.5))
+                            .text_color(rgb(ui.text_muted))
+                            .child(meta.join(" · ")),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if let Some(p) = v.history_panel.as_mut() {
+                            p.selected = pos;
+                        }
+                        v.history_key("enter", KeyMods::default(), cx);
+                    })),
+            );
+        }
+        let tab = |id: &'static str, label: &'static str, on: bool| {
+            div()
+                .id(id)
+                .px(px(10.0))
+                .py(px(3.0))
+                .rounded(px(r.toggle))
+                .text_size(px(12.0))
+                .when(on, |d| {
+                    d.bg(rgb(ui.bg_surface)).text_color(rgb(ui.text_primary))
+                })
+                .when(!on, |d| {
+                    d.text_color(rgb(ui.text_muted))
+                        .hover(|d| d.text_color(rgb(ui.text_body)))
+                })
+                .child(label)
+        };
+        let query: SharedString = if p.query.is_empty() {
+            "Buscar en el historial".into()
+        } else {
+            p.query.clone().into()
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .h(px(48.0))
+            .px(px(14.0))
+            .border_b_1()
+            .border_color(rgb(ui.track))
+            .child(
+                div()
+                    .text_color(rgb(ui.accent))
+                    .text_size(px(13.0))
+                    .child("⌃R"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .min_w_0()
+                    .font_family(mono)
+                    .text_size(px(14.0))
+                    .child(
+                        div()
+                            .text_color(rgb(if p.query.is_empty() {
+                                ui.text_muted
+                            } else {
+                                ui.text_primary
+                            }))
+                            .child(query),
+                    )
+                    .child(div().w(px(1.5)).h(px(16.0)).bg(rgb(ui.accent))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.0))
+                    .p(px(2.0))
+                    .rounded(px(r.toggle))
+                    .bg(rgb(ui.bg_base))
+                    .child(
+                        tab("hist-here", "Esta carpeta", p.here_only).on_click(cx.listener(
+                            |v, _, _, cx| {
+                                if let Some(p) = v.history_panel.as_mut()
+                                    && !p.here_only
+                                {
+                                    p.toggle_scope();
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(tab("hist-all", "Todo", !p.here_only).on_click(cx.listener(
+                        |v, _, _, cx| {
+                            if let Some(p) = v.history_panel.as_mut()
+                                && p.here_only
+                            {
+                                p.toggle_scope();
+                            }
+                            cx.notify();
+                        },
+                    ))),
+            );
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(30.0))
+            .px(px(14.0))
+            .border_t_1()
+            .border_color(rgb(ui.track))
+            .text_size(px(11.0))
+            .text_color(rgb(ui.text_muted))
+            .child(format!("{} comandos", group_thousands(list.len())))
+            .child(div().flex_1())
+            .child("↩ editar · ⌘↩ ejecutar · ⇥ cambiar ámbito · esc cerrar");
+        Some(
+            div()
+                .absolute()
+                .top(top)
+                .left(px(16.0))
+                .right(px(16.0))
+                .max_w(px(860.0))
+                .occlude()
+                .flex()
+                .flex_col()
+                .bg(rgba(ui.bg_raised, 0.98))
+                .border_1()
+                .border_color(rgba(ui.accent, 0.45))
+                .rounded(px(r.card))
+                .shadow_lg()
+                .font_family(UI_FONT)
+                .child(header)
+                .child(rows)
+                .child(footer),
+        )
+    }
+
     // ---- find -----------------------------------------------------------
 
     fn open_find(&mut self, _: &act::Find, window: &mut Window, cx: &mut Context<Self>) {
@@ -1021,12 +1713,25 @@ impl TerminalView {
     }
 
     fn insert_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.pull_snapshot();
+        self.sync_editor(cx);
         if let Some(f) = self.find.as_mut() {
             if std::mem::take(&mut f.replace_on_type) {
                 f.query.clear();
             }
             f.query.push_str(&text.replace(['\n', '\r'], " "));
             self.run_search(cx);
+            return;
+        }
+        if let Some(p) = self.history_panel.as_mut() {
+            p.type_text(text);
+            cx.notify();
+            return;
+        }
+        if self.editing() {
+            self.editor.insert(text);
+            self.editor_touched();
+            cx.notify();
             return;
         }
         self.send_input(text.as_bytes());
@@ -1364,12 +2069,28 @@ pub fn group_thousands(n: usize) -> String {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(s) = self.session.take_snapshot() {
-            self.snapshot = Some(Rc::new(s));
-        }
+        self.pull_snapshot();
         self.check_exit(cx);
         self.refresh_process();
         self.record_history();
+        self.sync_editor(cx);
+        self.editor_paint = None;
+        if self.editing()
+            && let Some(snap) = self.snapshot.clone()
+        {
+            if let Some(c) = snap.cursor {
+                self.editor_anchor = c;
+            }
+            let recent = crate::history::recent();
+            let ghost = self.editor.suggestion(&recent);
+            self.editor_paint = Some(self.editor.layout(
+                self.editor_anchor,
+                snap.cols,
+                snap.rows,
+                ghost.as_deref(),
+                THEME,
+            ));
+        }
 
         let ui = THEME.ui;
         let entity = cx.entity();
@@ -1402,6 +2123,8 @@ impl Render for TerminalView {
         let scrollbar_hot =
             self.hover_scrollbar || matches!(self.drag, Some(Drag::Scrollbar { .. }));
 
+        let editor_paint = self.editor_paint.clone();
+        let editor_bg = (self.config.window.opacity >= 1.0).then(|| rgb(ui.bg_base));
         let selected_block = self.selected_block;
         let hovered_block = self.hovered_block;
         let card = self.block_card(cx);
@@ -1471,6 +2194,8 @@ impl Render for TerminalView {
                     scrollbar_hot,
                     selected_block,
                     hovered_block,
+                    editor: editor_paint.as_ref(),
+                    editor_bg,
                 };
                 paint::paint_grid(&snap, &l, &font, px(font_size), THEME, &ov, window, cx);
             },
@@ -1520,6 +2245,8 @@ impl Render for TerminalView {
                     .on_scroll(cx.listener(Self::on_scroll))
                     .child(grid)
                     .children(card)
+                    .children(self.completion_menu(cx))
+                    .children(self.history_view(cx))
                     .when_some(self.find.as_ref(), |d, f| d.child(self.find_bar(f, cx))),
             )
     }

@@ -78,6 +78,9 @@ pub struct TerminalConfig {
     /// Load Coral's zsh integration (command blocks, exit codes, folder).
     /// Your dotfiles are never edited.
     pub shell_integration: bool,
+    /// Coral's own command editor at the prompt (highlighting, Tab menu,
+    /// suggestions, Ctrl+R). Needs `shell_integration`.
+    pub editor: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -125,6 +128,7 @@ impl Default for TerminalConfig {
             copy_on_select: false,
             option_as_meta: false,
             shell_integration: true,
+            editor: true,
         }
     }
 }

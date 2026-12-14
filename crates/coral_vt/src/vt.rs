@@ -44,6 +44,7 @@ pub struct Vt {
     blocks: Blocks,
     /// Bumped whenever rows may move (output, resize, clear).
     epoch: u64,
+    shell: std::sync::Arc<crate::grid::ShellInfo>,
 }
 
 fn to_rgb(c: RgbColor) -> Rgb {
@@ -98,6 +99,7 @@ impl Vt {
             marks: MarkScanner::new(),
             blocks: Blocks::default(),
             epoch: 0,
+            shell: Default::default(),
         };
         vt.set_colors(colors);
         vt
@@ -129,6 +131,18 @@ impl Vt {
         for (end, mark) in self.marks.scan(bytes) {
             self.term.vt_write(&bytes[start..end]);
             start = end;
+            if let crate::marks::Mark::Meta(key, value) = &mark {
+                let mut info = (*self.shell).clone();
+                match key.as_str() {
+                    "path" => info.path = Some(value.clone()),
+                    "names" => info.names = value.split(' ').map(str::to_owned).collect(),
+                    _ => {}
+                }
+                if info != *self.shell {
+                    info.generation += 1;
+                    self.shell = std::sync::Arc::new(info);
+                }
+            }
             if matches!(self.term.active_screen(), Ok(Screen::Alternate)) {
                 continue;
             }
@@ -426,6 +440,7 @@ impl Vt {
             alt_screen,
             fed_at: self.fed_at,
             blocks: self.blocks.infos(self.epoch),
+            shell: self.shell.clone(),
         }
     }
 }

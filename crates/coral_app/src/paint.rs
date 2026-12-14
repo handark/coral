@@ -114,6 +114,11 @@ pub struct Overlays<'a> {
     pub selected_block: Option<u64>,
     /// Block under the mouse.
     pub hovered_block: Option<u64>,
+    /// The command editor at the prompt, when it is active.
+    pub editor: Option<&'a crate::prompt::EditorPaint>,
+    /// Background used to hide zle's leftovers under the editor; `None`
+    /// with a translucent window, where painting would darken it.
+    pub editor_bg: Option<Rgba>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -284,7 +289,10 @@ pub fn paint_grid(
         }
     }
 
-    paint_cursor(snap, layout, font, font_size, theme, ov, window, cx);
+    match ov.editor {
+        Some(ed) => paint_editor(ed, layout, font, font_size, theme, ov, window, cx),
+        None => paint_cursor(snap, layout, font, font_size, theme, ov, window, cx),
+    }
 
     if ov.show_scrollbar
         && let Some(sb) = layout.scrollbar
@@ -561,4 +569,108 @@ fn paint_separator(layout: &Layout, y: Pixels, width: Pixels, theme: &Theme, win
         Bounds::new(point(layout.origin.x, y), size(width, px(1.0))),
         rgba(theme.ui.border_subtle, 0.9),
     ));
+}
+
+/// The command being typed: cleared rows, coloured text, grey suggestion,
+/// red wavy underline under errors, selection and a bar cursor.
+#[allow(clippy::too_many_arguments)]
+fn paint_editor(
+    ed: &crate::prompt::EditorPaint,
+    layout: &Layout,
+    font: &Font,
+    font_size: Pixels,
+    theme: &Theme,
+    ov: &Overlays,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let ui = theme.ui;
+    // Hide whatever zle drew after the prompt (right prompt, old text).
+    if let Some(bg) = ov.editor_bg
+        && (ed.cells.iter().any(|c| !c.ghost) || ed.rows.len() > 1)
+    {
+        for &(row, start) in &ed.rows {
+            if start < layout.cols {
+                let b = layout.cell_bounds(start, row, layout.cols - start);
+                window.paint_quad(fill(b, bg));
+            }
+        }
+    }
+    let selection = rgb(theme.terminal.selection_bg);
+    for c in ed.cells.iter().filter(|c| c.selected) {
+        let b = layout.cell_bounds(c.col, c.row, if c.wide { 2 } else { 1 });
+        window.paint_quad(fill(b, selection));
+    }
+    for c in &ed.cells {
+        if c.text == " " && !c.error {
+            continue;
+        }
+        let mut f = font.clone();
+        if c.bold {
+            f.weight = FontWeight::BOLD;
+        }
+        if c.italic {
+            f.style = FontStyle::Italic;
+        }
+        let mut color = hsla(c.color);
+        if c.ghost {
+            color.a = 0.7;
+        }
+        let run = TextRun {
+            len: c.text.len(),
+            font: f,
+            color,
+            background_color: None,
+            underline: c.error.then_some(gpui::UnderlineStyle {
+                thickness: px(1.0),
+                color: Some(hsla(ui.danger)),
+                wavy: true,
+            }),
+            strikethrough: None,
+        };
+        let force = (!c.wide).then_some(layout.cell_w);
+        let line = window
+            .text_system()
+            .shape_line(c.text.clone().into(), font_size, &[run], force);
+        let _ = line.paint(
+            layout.cell_bounds(c.col, c.row, 1).origin,
+            layout.cell_h,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+    }
+
+    let (x, y) = ed.cursor;
+    let o = layout.cell_bounds(x, y, 1).origin;
+    if let Some(text) = ov.preedit.filter(|t| !t.is_empty()) {
+        let run = TextRun {
+            len: text.len(),
+            font: font.clone(),
+            color: hsla(ui.text_primary),
+            background_color: None,
+            underline: Some(gpui::UnderlineStyle {
+                thickness: px(1.5),
+                color: Some(hsla(ui.accent)),
+                wavy: false,
+            }),
+            strikethrough: None,
+        };
+        let line = window
+            .text_system()
+            .shape_line(text.to_owned().into(), font_size, &[run], None);
+        window.paint_quad(fill(
+            Bounds::new(o, size(line.width.max(layout.cell_w), layout.cell_h)),
+            rgb(ui.bg_raised),
+        ));
+        let _ = line.paint(o, layout.cell_h, TextAlign::Left, None, window, cx);
+        return;
+    }
+    let bar = Bounds::new(o, size(px(2.0), layout.cell_h));
+    if ov.focused {
+        window.paint_quad(fill(bar, rgb(theme.terminal.cursor)));
+    } else {
+        window.paint_quad(fill(bar, rgba(theme.terminal.cursor, 0.4)));
+    }
 }
