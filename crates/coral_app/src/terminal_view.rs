@@ -61,6 +61,9 @@ pub struct TabInfo {
     pub cols: u16,
     pub rows: u16,
     pub searching_lines: Option<usize>,
+    pub branch: Option<SharedString>,
+    /// How long the foreground program has been running.
+    pub running_for: Option<Duration>,
 }
 
 pub struct TerminalView {
@@ -79,8 +82,12 @@ pub struct TerminalView {
     last_query: String,
     process: Option<ProcessInfo>,
     process_checked: Instant,
+    branch: Option<String>,
+    running_since: Option<Instant>,
+    dim: bool,
     exited: bool,
     _frames: gpui::Task<()>,
+    _ticker: gpui::Task<()>,
 }
 
 impl EventEmitter<Exited> for TerminalView {}
@@ -92,13 +99,21 @@ impl Focusable for TerminalView {
 }
 
 impl TerminalView {
-    pub fn new(config: Rc<Config>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        config: Rc<Config>,
+        cwd: Option<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (tx, mut rx) = unbounded::<()>();
         let pending = Arc::new(AtomicBool::new(false));
         let pending_vt = pending.clone();
 
         let mut opts = SessionOptions::new(config.shell(), THEME.terminal);
         opts.scrollback = config.terminal.scrollback;
+        if let Some(cwd) = cwd.filter(|p| p.is_dir()) {
+            opts.cwd = Some(cwd);
+        }
         let session = Session::spawn(opts, move || {
             // One wake-up in flight at a time; the UI takes the newest frame.
             if !pending_vt.swap(true, Ordering::AcqRel) {
@@ -110,7 +125,18 @@ impl TerminalView {
         let frames = cx.spawn(async move |this, cx| {
             while rx.next().await.is_some() {
                 pending.store(false, Ordering::Release);
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                if this.update(cx, |v, cx| v.check_exit(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        // Panes in background tabs are never drawn, so keep their process,
+        // folder and exit state fresh here for the sidebar.
+        let ticker = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this.update(cx, |v, cx| v.tick(cx)).is_err() {
                     break;
                 }
             }
@@ -135,8 +161,12 @@ impl TerminalView {
             last_query: String::new(),
             process: None,
             process_checked: Instant::now() - Duration::from_secs(1),
+            branch: None,
+            running_since: None,
+            dim: false,
             exited: false,
             _frames: frames,
+            _ticker: ticker,
         }
     }
 
@@ -154,10 +184,13 @@ impl TerminalView {
         let name = process.map(|p| p.name.clone()).unwrap_or_default();
         let running = !name.is_empty() && !SHELLS.contains(&name.as_str());
         let cwd = process.and_then(|p| p.cwd.as_deref());
-        let folder = cwd
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "~".into());
+        let folder = match cwd.map(tildify) {
+            Some(t) if t != "~" => cwd
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or(t),
+            _ => "~".into(),
+        };
         // Idle shells get the folder name (prompts often set a long
         // user@host title); a running program may name itself via OSC.
         let title = if running {
@@ -185,6 +218,8 @@ impl TerminalView {
             cols: snap.map_or(0, |s| s.cols),
             rows: snap.map_or(0, |s| s.rows),
             searching_lines: self.find.as_ref().map(|f| f.lines.len()),
+            branch: self.branch.clone().map(Into::into),
+            running_for: self.running_since.map(|t| t.elapsed()),
         }
     }
 
@@ -616,8 +651,59 @@ impl TerminalView {
         }
         self.process_checked = Instant::now();
         if let Some(info) = self.session.process_info() {
+            let running = !SHELLS.contains(&info.name.as_str());
+            match (running, self.running_since) {
+                (true, None) => self.running_since = Some(Instant::now()),
+                (false, Some(_)) => self.running_since = None,
+                _ => {}
+            }
+            self.branch = info.cwd.as_deref().and_then(crate::git::branch);
             self.process = Some(info);
         }
+    }
+
+    fn check_exit(&mut self, cx: &mut Context<Self>) {
+        if self.session.has_exited() && !self.exited {
+            self.exited = true;
+            cx.emit(Exited);
+        }
+        cx.notify();
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let before = self.tab_info();
+        self.process_checked = Instant::now() - Duration::from_secs(1);
+        self.refresh_process();
+        if self.session.has_exited() && !self.exited {
+            self.exited = true;
+            cx.emit(Exited);
+        }
+        let after = self.tab_info();
+        // Running time shows in whole seconds, so a running program repaints.
+        if before.title != after.title
+            || before.subtitle != after.subtitle
+            || before.branch != after.branch
+            || after.running
+        {
+            cx.notify();
+        }
+    }
+
+    /// Working directory of the foreground program, for new tabs and panes.
+    pub fn cwd(&self) -> Option<std::path::PathBuf> {
+        self.session
+            .process_info()
+            .and_then(|p| p.cwd)
+            .or_else(|| self.process.as_ref().and_then(|p| p.cwd.clone()))
+    }
+
+    /// Dims the grid when another pane of the tab has focus.
+    pub fn set_dim(&mut self, dim: bool) {
+        self.dim = dim;
+    }
+
+    pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
     }
 
     fn find_bar(&self, f: &FindState, cx: &mut Context<Self>) -> impl IntoElement {
@@ -763,6 +849,9 @@ impl TerminalView {
                     .text_color(rgb(ui.text_body))
                     .child(self.cwd_label()),
             )
+            .when_some(info.branch.clone(), |d, branch| {
+                d.child(chip(branch, THEME.terminal.ansi[5]))
+            })
             .when(info.running, |d| {
                 d.child(
                     div()
@@ -806,6 +895,24 @@ impl TerminalView {
     }
 }
 
+fn chip(label: SharedString, dot: coral_theme::Rgb) -> impl IntoElement {
+    let ui = THEME.ui;
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(5.0))
+        .px(px(7.0))
+        .py(px(4.0))
+        .rounded(px(THEME.radii.bar))
+        .bg(rgb(ui.bg_raised))
+        .text_size(px(11.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(ui.text_body))
+        .child(div().size(px(6.0)).rounded_full().bg(rgb(dot)))
+        .child(label)
+}
+
 /// `12480` → `12 480`, as Spanish typography groups digits.
 pub fn group_thousands(n: usize) -> String {
     let s = n.to_string();
@@ -824,10 +931,7 @@ impl Render for TerminalView {
         if let Some(s) = self.session.take_snapshot() {
             self.snapshot = Some(Rc::new(s));
         }
-        if self.session.has_exited() && !self.exited {
-            self.exited = true;
-            cx.emit(Exited);
-        }
+        self.check_exit(cx);
         self.refresh_process();
 
         let ui = THEME.ui;
@@ -963,6 +1067,7 @@ impl Render for TerminalView {
                     .min_h_0()
                     .relative()
                     .cursor_text()
+                    .when(self.dim, |d| d.opacity(0.62))
                     .bg(rgba(ui.bg_base, 0.0))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_scroll(cx.listener(Self::on_scroll))

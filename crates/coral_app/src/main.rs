@@ -1,21 +1,30 @@
 //! Coral: a macOS terminal.
 
 mod actions;
+mod git;
 mod input;
 mod paint;
+mod palette;
+mod pane_tree;
+mod session_store;
 mod terminal_view;
 mod workspace;
 
+use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
-use coral_config::Config;
+use coral_config::{Config, ConfigError};
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui::{
-    App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size,
+    App, Bounds, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, prelude::*, px,
+    size,
 };
 
 use crate::actions as act;
+use crate::session_store::SavedWindow;
 use crate::workspace::{Workspace, background_for};
 
 /// The config file as TOML with every option and its default, for ⌘, when
@@ -44,12 +53,60 @@ copy_on_select = false
 option_as_meta = false  # true: Option envía Meta (ESC) en vez de @ # | [ ] { }
 "#;
 
+fn open_workspace(
+    config: Rc<Config>,
+    config_error: Option<ConfigError>,
+    restore: Option<SavedWindow>,
+    cwd: Option<PathBuf>,
+    cx: &mut App,
+) {
+    let bounds = Bounds::centered(None, size(px(1100.0), px(700.0)), cx);
+    let background = background_for(&config);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Coral".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.0), px(16.0))),
+            }),
+            window_background: background,
+            window_min_size: Some(size(px(520.0), px(320.0))),
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| Workspace::new(config, config_error, restore, cwd, window, cx)),
+    )
+    .detach_and_log_err(cx);
+}
+
+fn workspaces(cx: &App) -> Vec<WindowHandle<Workspace>> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|w| w.downcast::<Workspace>())
+        .collect()
+}
+
+fn save_session(cx: &mut App) {
+    let windows: Vec<SavedWindow> = workspaces(cx)
+        .into_iter()
+        .filter_map(|w| w.read(cx).ok().map(|ws| ws.snapshot(cx)))
+        .collect();
+    if let Err(e) = session_store::save(&session_store::default_path(), windows) {
+        eprintln!("coral: no pude guardar la sesión: {e}");
+    }
+}
+
+/// The config as it was last loaded, for new windows.
+struct CurrentConfig(Rc<Config>);
+impl gpui::Global for CurrentConfig {}
+
 fn main() {
     let path = coral_config::default_path();
     let (config, config_error) = match Config::load(&path) {
         Ok(c) => (c, None),
         Err(e) => (Config::default(), Some(e)),
     };
+    let restore = session_store::load(&session_store::default_path());
 
     gpui_platform::application().run(move |cx: &mut App| {
         act::bind_keys(cx);
@@ -68,59 +125,107 @@ fn main() {
             }
             cx.open_with_system(&config_path);
         });
+        cx.on_action(|_: &act::NewWindow, cx| {
+            let cwd = cx
+                .active_window()
+                .and_then(|w| w.downcast::<Workspace>())
+                .and_then(|w| w.read(cx).ok().and_then(|ws| ws.current_cwd(cx)));
+            let config = cx.global::<CurrentConfig>().0.clone();
+            open_workspace(config, None, None, cwd, cx);
+        });
 
-        let bounds = Bounds::centered(None, size(px(1100.0), px(700.0)), cx);
-        let background = background_for(&config);
+        // Closing the last window quits; ⌘Q saves every window first.
+        let quitting = Rc::new(Cell::new(false));
+        let q = quitting.clone();
+        cx.on_app_quit(move |cx| {
+            q.set(true);
+            save_session(cx);
+            async {}
+        })
+        .detach();
+        let q = quitting.clone();
+        cx.on_window_closed(move |cx, _| {
+            if !q.get() && workspaces(cx).is_empty() {
+                // Closed on purpose: start fresh next time.
+                let _ = session_store::save(&session_store::default_path(), Vec::new());
+                cx.quit();
+            }
+        })
+        .detach();
+
         let config = Rc::new(config);
-        let open = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Coral".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(16.0), px(16.0))),
-                }),
-                window_background: background,
-                window_min_size: Some(size(px(520.0), px(320.0))),
-                ..Default::default()
-            },
-            |window, cx| {
-                window.on_window_should_close(cx, |_, cx| {
-                    cx.quit();
-                    true
-                });
-                cx.new(|cx| Workspace::new(config, config_error, window, cx))
-            },
-        );
+        cx.set_global(CurrentConfig(config.clone()));
+        match restore {
+            Some(saved) => {
+                for (i, w) in saved.windows.into_iter().enumerate() {
+                    let err = if i == 0 { config_error.clone() } else { None };
+                    open_workspace(config.clone(), err, Some(w), None, cx);
+                }
+            }
+            None => open_workspace(config, config_error, None, None, cx),
+        }
 
         cx.spawn(async move |cx| {
-            let window = open.await?;
-            cx.update(|cx| {
-                cx.on_action(move |_: &act::Minimize, cx| {
-                    let _ = window.update(cx, |_, w, _| w.minimize_window());
-                });
-                cx.on_action(move |_: &act::ToggleFullScreen, cx| {
-                    let _ = window.update(cx, |_, w, _| w.toggle_fullscreen());
-                });
-            });
-
-            // Live reload: the watcher thread sends results; apply them here.
+            // Live reload: the watcher thread sends results; apply them to
+            // every window.
             let (tx, mut rx) = unbounded();
             let _watcher = coral_config::watch(path, move |result| {
                 let _ = tx.unbounded_send(result);
             });
             while let Some(result) = rx.next().await {
-                if window
-                    .update(cx, |ws, w, cx| ws.apply_config(result, w, cx))
-                    .is_err()
-                {
-                    break;
-                }
+                cx.update(|cx| {
+                    if let Ok(c) = &result {
+                        cx.set_global(CurrentConfig(Rc::new(c.clone())));
+                    }
+                    for w in workspaces(cx) {
+                        let r = result.clone();
+                        let _ = w.update(cx, |ws, win, cx| ws.apply_config(r, win, cx));
+                    }
+                });
             }
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
 
-        cx.activate(true);
+        // CORAL_DEMO_ACTIONS="SplitRight,NewTab" runs actions one by one at
+        // startup, for scripted user tests and screenshots.
+        if let Ok(list) = std::env::var("CORAL_DEMO_ACTIONS") {
+            cx.spawn(async move |cx| {
+                for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(900))
+                        .await;
+                    cx.update(|cx| {
+                        let Some(w) = workspaces(cx).into_iter().next() else {
+                            return;
+                        };
+                        match cx.build_action(&format!("coral::{name}"), None) {
+                            Ok(action) => {
+                                let _ = w
+                                    .update(cx, |_, window, cx| window.dispatch_action(action, cx));
+                            }
+                            Err(e) => eprintln!("coral: acción desconocida {name}: {e}"),
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
+
+        // Save now and then, so a crash loses little.
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(20))
+                    .await;
+                cx.update(save_session);
+            }
+        })
+        .detach();
+
+        // CORAL_BACKGROUND=1 opens without taking focus from other apps.
+        if std::env::var_os("CORAL_BACKGROUND").is_none() {
+            cx.activate(true);
+        }
     });
 }

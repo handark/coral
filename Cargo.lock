@@ -715,10 +715,13 @@ dependencies = [
  "coral_terminal",
  "coral_theme",
  "coral_vt",
+ "dirs",
  "futures",
  "gpui",
  "gpui_platform",
  "gpui_platform_apple",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
