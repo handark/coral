@@ -706,6 +706,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "coral_app"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "coral_config",
+ "coral_search",
+ "coral_terminal",
+ "coral_theme",
+ "coral_vt",
+ "futures",
+ "gpui",
+ "gpui_platform",
+ "gpui_platform_apple",
+]
+
+[[package]]
 name = "coral_config"
 version = "0.0.1"
 dependencies = [
@@ -728,6 +744,7 @@ version = "0.0.1"
 dependencies = [
  "coral_theme",
  "coral_vt",
+ "libc",
  "portable-pty",
 ]
 

@@ -6,6 +6,8 @@
 
 pub mod keys;
 pub mod paste;
+pub mod procinfo;
 mod session;
 
+pub use procinfo::ProcessInfo;
 pub use session::{Session, SessionOptions};

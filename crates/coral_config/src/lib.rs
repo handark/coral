@@ -71,6 +71,10 @@ pub struct TerminalConfig {
     pub scroll_on_output: bool,
     /// Copy to the clipboard as soon as text is selected.
     pub copy_on_select: bool,
+    /// Send Option+key as Meta (ESC + key) instead of the character macOS
+    /// types. Off by default: Spanish and other layouts need Option for
+    /// `@ # | [ ] { } \ ~`.
+    pub option_as_meta: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -116,6 +120,7 @@ impl Default for TerminalConfig {
             shell: String::new(),
             scroll_on_output: false,
             copy_on_select: false,
+            option_as_meta: false,
         }
     }
 }

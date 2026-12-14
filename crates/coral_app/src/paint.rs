@@ -1,0 +1,428 @@
+//! Painting the terminal grid: backgrounds, text runs, selection, search
+//! highlights, cursor, IME preedit and the scrollbar.
+
+use coral_search::Match;
+use coral_theme::{Rgb, Theme};
+use coral_vt::{CursorShape, GridSnapshot};
+use gpui::{
+    App, Bounds, Font, FontStyle, FontWeight, Hsla, Pixels, Point, Rgba, TextAlign, TextRun,
+    Window, fill, point, px, size,
+};
+
+pub fn rgb(c: Rgb) -> Rgba {
+    gpui::rgb(c.to_hex())
+}
+
+pub fn rgba(c: Rgb, alpha: f32) -> Rgba {
+    let mut out = gpui::rgb(c.to_hex());
+    out.a = alpha;
+    out
+}
+
+pub fn hsla(c: Rgb) -> Hsla {
+    rgb(c).into()
+}
+
+/// Text on the current search hit (dark on warning yellow).
+const ON_WARNING: Rgb = Rgb::hex(0x2a210e);
+
+/// Where the grid sits in the window; written at prepaint, read by mouse
+/// handlers and the IME.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Layout {
+    pub bounds: Bounds<Pixels>,
+    pub origin: Point<Pixels>,
+    pub cell_w: Pixels,
+    pub cell_h: Pixels,
+    pub cols: u16,
+    pub rows: u16,
+    pub scrollbar: Option<Scrollbar>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Scrollbar {
+    pub track: Bounds<Pixels>,
+    pub thumb: Bounds<Pixels>,
+}
+
+impl Layout {
+    /// Viewport cell under `pos`, clamped to the grid; `None` when the grid
+    /// has not been laid out yet.
+    pub fn cell_at(&self, pos: Point<Pixels>) -> Option<(u16, i32)> {
+        if self.cols == 0 || self.rows == 0 {
+            return None;
+        }
+        let cw: f32 = self.cell_w.into();
+        let ch: f32 = self.cell_h.into();
+        let x: f32 = (pos.x - self.origin.x).into();
+        let y: f32 = (pos.y - self.origin.y).into();
+        let col = (x / cw).floor().clamp(0.0, f32::from(self.cols - 1)) as u16;
+        // Rows may fall outside the viewport while dragging; callers clamp.
+        let row = (y / ch).floor() as i32;
+        Some((col, row))
+    }
+
+    pub fn cell_bounds(&self, col: u16, row: u16, width: u16) -> Bounds<Pixels> {
+        Bounds::new(
+            self.origin + point(self.cell_w * f32::from(col), self.cell_h * f32::from(row)),
+            size(self.cell_w * f32::from(width.max(1)), self.cell_h),
+        )
+    }
+
+    pub fn grid_bottom(&self) -> Pixels {
+        self.origin.y + self.cell_h * f32::from(self.rows)
+    }
+}
+
+/// Scrollbar geometry for a snapshot, or `None` when everything fits.
+pub fn scrollbar_for(
+    snap: &GridSnapshot,
+    bounds: Bounds<Pixels>,
+    inset: Pixels,
+) -> Option<Scrollbar> {
+    let total = snap.total_rows as f32;
+    let rows = f32::from(snap.rows);
+    if total <= rows {
+        return None;
+    }
+    let width = px(6.0);
+    let track = Bounds::new(
+        point(bounds.right() - width - px(3.0), bounds.top() + inset),
+        size(width, bounds.size.height - inset * 2.0),
+    );
+    let track_h: f32 = track.size.height.into();
+    let thumb_h = (track_h * rows / total).max(28.0).min(track_h);
+    let max_top = (total - rows).max(1.0);
+    let frac = (snap.viewport_top as f32 / max_top).clamp(0.0, 1.0);
+    let thumb = Bounds::new(
+        point(track.left(), track.top() + px((track_h - thumb_h) * frac)),
+        size(width, px(thumb_h)),
+    );
+    Some(Scrollbar { track, thumb })
+}
+
+/// Everything drawn on top of the cells.
+pub struct Overlays<'a> {
+    pub matches: &'a [Match],
+    pub current: Option<Match>,
+    pub focused: bool,
+    pub cursor_shape_override: Option<CursorShape>,
+    pub preedit: Option<&'a str>,
+    pub show_scrollbar: bool,
+    pub scrollbar_hot: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hit {
+    None,
+    Other,
+    Current,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paint_grid(
+    snap: &GridSnapshot,
+    layout: &Layout,
+    font: &Font,
+    font_size: Pixels,
+    theme: &Theme,
+    ov: &Overlays,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let term = theme.terminal;
+    let ui = theme.ui;
+    let (cell_w, cell_h) = (layout.cell_w, layout.cell_h);
+    let cols = snap.cols.min(layout.cols.max(snap.cols));
+    let hit_other = rgba(ui.warning, 0.28);
+    let hit_current = rgb(ui.warning);
+    let selection = rgb(term.selection_bg);
+
+    // Matches visible in this viewport, as per-row spans.
+    let top = snap.viewport_top;
+    let visible: Vec<&Match> = ov
+        .matches
+        .iter()
+        .filter(|m| m.row >= top && m.row < top + u32::from(snap.rows))
+        .collect();
+
+    let mut hits = vec![Hit::None; cols as usize];
+    for y in 0..snap.rows {
+        let row = snap.row(y);
+        let screen_row = top + u32::from(y);
+        hits.iter_mut().for_each(|h| *h = Hit::None);
+        for m in visible.iter().filter(|m| m.row == screen_row) {
+            let kind = if Some(**m) == ov.current {
+                Hit::Current
+            } else {
+                Hit::Other
+            };
+            for x in m.start_col..m.end_col.min(cols) {
+                hits[x as usize] = kind;
+            }
+        }
+
+        // Effective background per cell, merged into runs.
+        let bg_of = |x: usize| -> Option<Rgba> {
+            match hits[x] {
+                Hit::Current => Some(hit_current),
+                _ if row[x].flags.selected => Some(selection),
+                _ => row[x].bg.map(rgb),
+            }
+        };
+        let mut x = 0usize;
+        while x < cols as usize {
+            let Some(bg) = bg_of(x) else {
+                x += 1;
+                continue;
+            };
+            let start = x;
+            while x < cols as usize && bg_of(x) == Some(bg) {
+                x += 1;
+            }
+            let b = layout.cell_bounds(start as u16, y, (x - start) as u16);
+            window.paint_quad(fill(b, bg));
+        }
+        // Non-current hits are a translucent wash over whatever is below.
+        let mut x = 0usize;
+        while x < cols as usize {
+            if hits[x] != Hit::Other {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            while x < cols as usize && hits[x] == Hit::Other {
+                x += 1;
+            }
+            let b = layout.cell_bounds(start as u16, y, (x - start) as u16);
+            window.paint_quad(fill(b, hit_other).corner_radii(px(2.0)));
+        }
+
+        // Text in runs of identical style. Wide glyphs are painted alone so
+        // the grid stays aligned.
+        let fg_of = |x: usize| -> Rgb {
+            if hits[x] == Hit::Current {
+                ON_WARNING
+            } else {
+                row[x].fg
+            }
+        };
+        let mut x = 0usize;
+        while x < cols as usize {
+            let cell = &row[x];
+            if cell.flags.spacer || cell.text.is_empty() || cell.text == " " {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            let fg = fg_of(x);
+            let mut text = String::new();
+            if cell.flags.wide {
+                text.push_str(&cell.text);
+                x += 1;
+            } else {
+                while x < cols as usize {
+                    let c = &row[x];
+                    let same_style = c.flags.bold == cell.flags.bold
+                        && c.flags.italic == cell.flags.italic
+                        && c.flags.underline == cell.flags.underline
+                        && c.flags.strikethrough == cell.flags.strikethrough
+                        && c.flags.dim == cell.flags.dim;
+                    if c.flags.wide || c.flags.spacer || fg_of(x) != fg || !same_style {
+                        break;
+                    }
+                    text.push_str(if c.text.is_empty() { " " } else { &c.text });
+                    x += 1;
+                }
+            }
+            let mut run_font = font.clone();
+            if cell.flags.bold {
+                run_font.weight = FontWeight::BOLD;
+            }
+            if cell.flags.italic {
+                run_font.style = FontStyle::Italic;
+            }
+            let mut color = hsla(fg);
+            if cell.flags.dim {
+                color.a = 0.6;
+            }
+            let run = TextRun {
+                len: text.len(),
+                font: run_font,
+                color,
+                background_color: None,
+                underline: cell.flags.underline.then_some(gpui::UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(color),
+                    wavy: false,
+                }),
+                strikethrough: cell
+                    .flags
+                    .strikethrough
+                    .then_some(gpui::StrikethroughStyle {
+                        thickness: px(1.0),
+                        color: Some(color),
+                    }),
+            };
+            let force = (!cell.flags.wide).then_some(cell_w);
+            let line = window
+                .text_system()
+                .shape_line(text.into(), font_size, &[run], force);
+            let _ = line.paint(
+                layout.cell_bounds(start as u16, y, 1).origin,
+                cell_h,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+    }
+
+    paint_cursor(snap, layout, font, font_size, theme, ov, window, cx);
+
+    if ov.show_scrollbar
+        && let Some(sb) = layout.scrollbar
+    {
+        paint_scrollbar(snap, &sb, theme, ov, window);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_cursor(
+    snap: &GridSnapshot,
+    layout: &Layout,
+    font: &Font,
+    font_size: Pixels,
+    theme: &Theme,
+    ov: &Overlays,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let term = theme.terminal;
+    let Some((cx_, cy)) = snap.cursor else { return };
+    if cx_ >= snap.cols || cy >= snap.rows {
+        return;
+    }
+    let cell = &snap.row(cy)[cx_ as usize];
+    let width = if cell.flags.wide { 2 } else { 1 };
+    let o = layout.cell_bounds(cx_, cy, 1).origin;
+    let accent = rgb(term.cursor);
+
+    // IME composition replaces the cursor: show the pending text, underlined.
+    if let Some(text) = ov.preedit.filter(|t| !t.is_empty()) {
+        let color = hsla(theme.ui.text_primary);
+        let run = TextRun {
+            len: text.len(),
+            font: font.clone(),
+            color,
+            background_color: None,
+            underline: Some(gpui::UnderlineStyle {
+                thickness: px(1.5),
+                color: Some(hsla(theme.ui.accent)),
+                wavy: false,
+            }),
+            strikethrough: None,
+        };
+        let line = window
+            .text_system()
+            .shape_line(text.to_owned().into(), font_size, &[run], None);
+        let w = line.width.max(layout.cell_w);
+        window.paint_quad(fill(
+            Bounds::new(o, size(w, layout.cell_h)),
+            rgb(theme.ui.bg_raised),
+        ));
+        let _ = line.paint(o, layout.cell_h, TextAlign::Left, None, window, cx);
+        return;
+    }
+
+    let bounds = layout.cell_bounds(cx_, cy, width);
+    if !ov.focused {
+        window.paint_quad(gpui::outline(bounds, accent, gpui::BorderStyle::Solid));
+        return;
+    }
+    let shape = match snap.cursor_shape {
+        CursorShape::Block => ov.cursor_shape_override.unwrap_or(CursorShape::Block),
+        other => other,
+    };
+    match shape {
+        CursorShape::Block => {
+            window.paint_quad(fill(bounds, accent));
+            if !cell.text.is_empty() && cell.text != " " {
+                let run = TextRun {
+                    len: cell.text.len(),
+                    font: font.clone(),
+                    color: hsla(term.cursor_text),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let force = (!cell.flags.wide).then_some(layout.cell_w);
+                let line = window.text_system().shape_line(
+                    cell.text.clone().into(),
+                    font_size,
+                    &[run],
+                    force,
+                );
+                let _ = line.paint(o, layout.cell_h, TextAlign::Left, None, window, cx);
+            }
+        }
+        CursorShape::Bar => {
+            window.paint_quad(fill(Bounds::new(o, size(px(2.0), layout.cell_h)), accent))
+        }
+        CursorShape::Underline => window.paint_quad(fill(
+            Bounds::new(
+                o + point(px(0.0), layout.cell_h - px(2.0)),
+                size(bounds.size.width, px(2.0)),
+            ),
+            accent,
+        )),
+        CursorShape::HollowBlock => {
+            window.paint_quad(gpui::outline(bounds, accent, gpui::BorderStyle::Solid))
+        }
+    }
+}
+
+fn paint_scrollbar(
+    snap: &GridSnapshot,
+    sb: &Scrollbar,
+    theme: &Theme,
+    ov: &Overlays,
+    window: &mut Window,
+) {
+    let ui = theme.ui;
+    window.paint_quad(fill(sb.track, rgba(ui.text_muted, 0.08)).corner_radii(px(3.0)));
+    let alpha = if ov.scrollbar_hot { 0.6 } else { 0.35 };
+    window.paint_quad(fill(sb.thumb, rgba(ui.text_muted, alpha)).corner_radii(px(3.0)));
+
+    // Search hits as ticks along the track, so you can see where they are.
+    if ov.matches.is_empty() {
+        return;
+    }
+    let total = snap.total_rows.max(1) as f32;
+    let track_h: f32 = sb.track.size.height.into();
+    let mut last_y = f32::NEG_INFINITY;
+    let mut tick = |row: u32, color: Rgba, window: &mut Window, force: bool| {
+        let y = (row as f32 / total * track_h).min(track_h - 3.0);
+        if !force && (y - last_y).abs() < 2.0 {
+            return;
+        }
+        last_y = y;
+        window.paint_quad(
+            fill(
+                Bounds::new(
+                    point(sb.track.left() - px(1.0), sb.track.top() + px(y)),
+                    size(sb.track.size.width + px(2.0), px(3.0)),
+                ),
+                color,
+            )
+            .corner_radii(px(1.5)),
+        );
+    };
+    for m in ov.matches {
+        tick(m.row, rgb(ui.warning), window, false);
+    }
+    if let Some(cur) = ov.current {
+        tick(cur.row, rgb(ui.accent), window, true);
+    }
+}

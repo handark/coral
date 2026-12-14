@@ -16,7 +16,7 @@ coral_config = { path = "crates/coral_config" }
 coral_terminal = { path = "crates/coral_terminal" }
 spike_common = { path = "spikes/spike_common" }
 gpui = "0.3.0"
-gpui_platform = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 portable-pty = "0.9"
 futures = "0.3"
 unicode-width = "0.2"

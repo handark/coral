@@ -88,6 +88,8 @@ pub struct Session {
     latest: Arc<Mutex<Option<GridSnapshot>>>,
     exited: Arc<AtomicBool>,
     pid: Option<u32>,
+    /// PTY master, kept open by the VT thread for the session's lifetime.
+    master_fd: Option<std::os::fd::RawFd>,
 }
 
 impl Session {
@@ -137,6 +139,7 @@ impl Session {
         drop(pair.slave);
 
         let master: Box<dyn MasterPty + Send> = pair.master;
+        let master_fd = master.as_raw_fd();
         let mut reader = master.try_clone_reader().map_err(std::io::Error::other)?;
         let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(
             master.take_writer().map_err(std::io::Error::other)?,
@@ -199,12 +202,24 @@ impl Session {
             latest,
             exited,
             pid,
+            master_fd,
         })
     }
 
     /// Process id of the shell.
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// The foreground job (`vim`, `node`…) and its directory, falling back
+    /// to the shell itself.
+    pub fn process_info(&self) -> Option<crate::ProcessInfo> {
+        if self.has_exited() {
+            return None;
+        }
+        self.master_fd
+            .and_then(crate::procinfo::foreground)
+            .or_else(|| self.pid.map(|p| crate::procinfo::of_pid(p as libc::pid_t)))
     }
 
     /// Writes raw bytes to the shell (keystrokes, encoded paste).

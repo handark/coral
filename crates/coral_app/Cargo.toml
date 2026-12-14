@@ -1,0 +1,30 @@
+[package]
+name = "coral_app"
+description = "Coral: the macOS terminal app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "coral"
+path = "src/main.rs"
+
+[dependencies]
+coral_theme.workspace = true
+coral_vt.workspace = true
+coral_terminal.workspace = true
+coral_search.workspace = true
+coral_config.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+futures.workspace = true
+anyhow = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Compiles Metal shaders at runtime so the build only needs the Command Line
+# Tools. Release builds should use full Xcode and precompiled shaders.
+gpui_platform_apple = { version = "0.3.0", features = ["runtime_shaders"] }
+
+[lints]
+workspace = true

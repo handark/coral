@@ -148,6 +148,32 @@ fn ctrl_c_interrupts() {
 }
 
 #[test]
+fn reports_foreground_process_and_cwd() {
+    let s = zsh(60, 10);
+    wait_for(&s, "prompt", |g| g.text().contains("$"));
+    let dir = std::env::temp_dir().join(format!("coral-cwd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    run(&s, &format!("cd '{}'", dir.display()));
+    let want = dir.canonicalize().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let info = s.process_info().expect("process info");
+        if info.name == "zsh" && info.cwd.as_deref() == Some(want.as_path()) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "got {info:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    run(&s, "sleep 5");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while s.process_info().map(|i| i.name) != Some("sleep".into()) {
+        assert!(Instant::now() < deadline, "sleep never became foreground");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn exit_is_reported() {
     let s = zsh(60, 10);
     wait_for(&s, "prompt", |g| g.text().contains("$"));

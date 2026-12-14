@@ -10,6 +10,7 @@ publish.workspace = true
 coral_theme.workspace = true
 coral_vt.workspace = true
 portable-pty.workspace = true
+libc.workspace = true
 
 [lints]
 workspace = true
