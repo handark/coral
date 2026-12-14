@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coral · mockups de Fase 0</title>
+<style>
+/* Tokens: crates/coral_theme (Coral Dark). Keep in sync. */
+:root{
+  --bg-base:#16171b; --bg-surface:#232429; --bg-raised:#303138; --border:#38393f;
+  --text-primary:#f4f4f6; --text-body:#d1d2d7; --text-muted:#b8b9c2;
+  --accent:#ff9985; --accent-fg:#ffb19e; --accent-bg:#372826; --on-accent:#291614;
+  --success:#409b83; --success-bright:#79ddbc; --warning:#f3ca78; --danger:#ff6b6b;
+  --focus:#9ac8ff; --track:#414249; --track-strong:#53545d;
+  --term-fg:#e6e6ea; --selection:#4a3330;
+  --a-red:#ff6b6b; --a-green:#5fd3a8; --a-yellow:#f3ca78; --a-blue:#7fb2ff;
+  --a-magenta:#d7a0f0; --a-cyan:#6fd6dc; --a-dim:#767884;
+  --r-card:10px; --r-control:7px; --r-toggle:12px; --r-bar:6px; --r-icon:4px;
+  --s1:6px; --s2:9px; --s3:12px; --s4:14px; --s5:20px; --s6:30px;
+  --ui:-apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --mono:"SF Mono", Menlo, ui-monospace, monospace;
+  --fast:120ms; --base:180ms;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  font:14px/1.45 var(--ui); color:var(--text-body);
+  /* A desktop behind the window, so opacity and blur read. */
+  background:
+    radial-gradient(1200px 700px at 15% 10%, #3a2b4f 0%, transparent 60%),
+    radial-gradient(900px 600px at 90% 80%, #5a3127 0%, transparent 55%),
+    radial-gradient(700px 500px at 70% 20%, #1f3b46 0%, transparent 60%),
+    #101114;
+  min-height:100vh;
+}
+.page{max-width:1240px;margin:0 auto;padding:var(--s6) var(--s5) 60px}
+.intro{display:flex;justify-content:space-between;align-items:flex-end;gap:var(--s5);margin-bottom:var(--s5);flex-wrap:wrap}
+.intro h1{font-size:25px;font-weight:700;letter-spacing:-.8px;color:var(--text-primary);margin:0 0 4px}
+.intro p{margin:0;color:var(--text-muted);max-width:62ch}
+.switcher{display:flex;gap:4px;flex-wrap:wrap;background:rgba(35,36,41,.7);padding:4px;border-radius:var(--r-control);border:1px solid var(--border)}
+.switcher button{font:500 13px var(--ui);color:var(--text-muted);background:none;border:0;border-radius:5px;padding:6px 10px;cursor:pointer;transition:background var(--fast),color var(--fast)}
+.switcher button:hover{color:var(--text-primary)}
+.switcher button[aria-selected="true"]{background:var(--accent-bg);color:var(--accent-fg)}
+button:focus-visible,[tabindex]:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.note{margin:var(--s4) 0 0;color:var(--text-muted);font-size:13px;max-width:80ch}
+.note b{color:var(--text-body);font-weight:600}
+
+/* ---------- window ---------- */
+.win{
+  position:relative; height:720px; border-radius:12px; overflow:hidden;
+  background:rgba(22,23,27,.94); backdrop-filter:blur(30px) saturate(140%);
+  -webkit-backdrop-filter:blur(30px) saturate(140%);
+  border:1px solid rgba(255,255,255,.08);
+  box-shadow:0 30px 80px rgba(0,0,0,.55), 0 0 0 .5px rgba(0,0,0,.8);
+  display:grid; grid-template-columns:220px 1fr; grid-template-rows:1fr 26px;
+}
+.screen{display:none}.screen.on{display:block}
+.lights{position:absolute;top:16px;left:16px;display:flex;gap:8px;z-index:5}
+.lights i{width:12px;height:12px;border-radius:50%;display:block}
+.lights i:nth-child(1){background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+
+/* sidebar: vertical tabs */
+.side{grid-row:1/3;background:rgba(35,36,41,.55);border-right:1px solid var(--border);padding:48px var(--s2) var(--s3);display:flex;flex-direction:column;gap:4px}
+.side h2{font:600 12px var(--ui);color:var(--text-muted);margin:0 var(--s1) var(--s1);display:flex;justify-content:space-between;align-items:center}
+.side h2 kbd{font:500 11px var(--ui);color:var(--text-muted);background:var(--bg-raised);border-radius:var(--r-icon);padding:1px 5px}
+.tab{display:grid;grid-template-columns:8px 1fr auto;gap:var(--s2);align-items:start;padding:var(--s2) var(--s2);border-radius:var(--r-control);border:1px solid transparent;cursor:default}
+.tab:hover{background:rgba(48,49,56,.6)}
+.tab.sel{background:var(--accent-bg);border-color:rgba(255,153,133,.45)}
+.tab .dot{width:8px;height:8px;border-radius:50%;margin-top:6px;background:var(--track-strong)}
+.tab .dot.run{background:var(--accent);box-shadow:0 0 0 3px rgba(255,153,133,.18)}
+.tab .dot.ok{background:var(--success-bright)}
+.tab .dot.err{background:var(--danger)}
+.tab b{display:block;font:600 13px/1.3 var(--ui);color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tab span{display:block;font:12px/1.35 var(--ui);color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tab em{font:500 11px var(--ui);font-style:normal;color:var(--text-muted);margin-top:2px}
+.side .grow{flex:1}
+.newtab{font:500 13px var(--ui);color:var(--text-muted);display:flex;gap:var(--s2);align-items:center;padding:var(--s2);border-radius:var(--r-control);border:1px dashed var(--border);background:none;width:100%;text-align:left}
+
+/* main area */
+.main{position:relative;display:flex;min-width:0}
+.pane{flex:1;display:flex;flex-direction:column;min-width:0;position:relative}
+.pane + .pane{border-left:1px solid var(--border)}
+.pane.dim .scroll,.pane.dim .editor{opacity:.62}
+.panehead{height:40px;white-space:nowrap;overflow:hidden;display:flex;align-items:center;gap:var(--s2);padding:0 var(--s4);border-bottom:1px solid rgba(56,57,63,.6);font-size:12px;color:var(--text-muted)}
+.panehead .path{color:var(--text-body);font-weight:500;overflow:hidden;text-overflow:ellipsis}
+.chip{font:500 11px/1 var(--ui);padding:4px 7px;border-radius:var(--r-bar);background:var(--bg-raised);color:var(--text-body);display:inline-flex;gap:5px;align-items:center}
+.chip.git::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--a-magenta)}
+.chip.node::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--success-bright)}
+.panehead .sp{flex:1}
+.scroll{flex:1;overflow:hidden;padding:var(--s3) var(--s4);display:flex;flex-direction:column;gap:var(--s2);justify-content:flex-end}
+
+/* blocks */
+.block{border-radius:var(--r-card);padding:var(--s2) var(--s3) var(--s3);border:1px solid transparent;position:relative}
+.block:hover{background:rgba(35,36,41,.6)}
+.block.sel{background:rgba(35,36,41,.75);border-color:var(--border)}
+.block.err{background:rgba(255,107,107,.06);border-color:rgba(255,107,107,.28)}
+.bmeta{display:flex;gap:var(--s2);align-items:center;font:12px var(--ui);color:var(--text-muted);margin-bottom:4px}
+.bmeta .ok{color:var(--success-bright)}
+.bmeta .bad{color:var(--danger)}
+.bmeta .sp{flex:1}
+.cmd{font:600 13px/1.5 var(--mono);color:var(--text-primary)}
+.cmd .p{color:var(--accent)}
+pre{margin:4px 0 0;font:13px/1.5 var(--mono);color:var(--term-fg);white-space:pre-wrap}
+.g{color:var(--a-green)}.r{color:var(--a-red)}.y{color:var(--a-yellow)}.b{color:var(--a-blue)}.m{color:var(--a-magenta)}.c{color:var(--a-cyan)}.d{color:var(--a-dim)}
+.hl{background:rgba(243,202,120,.28);color:var(--text-primary);border-radius:2px}
+.hl.cur{background:var(--warning);color:#2a210e}
+.fix{margin-top:var(--s2);white-space:nowrap;display:flex;gap:var(--s2);align-items:center;font-size:13px;color:var(--text-body);background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--r-control);padding:var(--s2) var(--s3)}
+.fix code{font:12px var(--mono);color:var(--accent-fg);white-space:nowrap}
+.fix .sp{flex:1}
+
+/* editor */
+.editor{margin:0 var(--s3) var(--s3);background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--r-card);padding:var(--s3) var(--s4) var(--s2);position:relative}
+.editor.focus{border-color:rgba(255,153,133,.55);box-shadow:0 0 0 3px rgba(255,153,133,.12)}
+.ectx{display:flex;gap:var(--s2);align-items:center;font-size:12px;color:var(--text-muted);margin-bottom:var(--s1)}
+.eline{font:13px/1.6 var(--mono);color:var(--text-primary);white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.caret{display:inline-block;width:2px;height:16px;background:var(--accent);vertical-align:-3px;margin:0 -1px;animation:blink 1.06s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.ghost{color:var(--a-dim)}
+.tk-cmd{color:var(--a-green)}.tk-flag{color:var(--a-cyan)}.tk-str{color:var(--a-yellow)}.tk-var{color:var(--a-magenta)}
+.tk-bad{text-decoration:underline wavy var(--danger);text-underline-offset:3px;color:var(--danger)}
+.ehint{display:flex;gap:var(--s3);white-space:nowrap;overflow:hidden;margin-top:var(--s1);font-size:12px;color:var(--text-muted)}
+.ehint kbd,.k{font:500 11px var(--ui);color:var(--text-body);background:var(--bg-raised);border:1px solid var(--border);border-bottom-width:2px;border-radius:var(--r-icon);padding:0 5px}
+.sel-text{background:var(--selection)}
+
+/* status bar */
+.status{grid-column:2;display:flex;align-items:center;gap:var(--s4);padding:0 var(--s4);font-size:12px;color:var(--text-muted);border-top:1px solid var(--border);background:rgba(22,23,27,.6)}
+.status .sp{flex:1}
+
+/* popovers */
+.pop{position:absolute;background:rgba(48,49,56,.97);border:1px solid var(--track);border-radius:var(--r-card);box-shadow:0 18px 50px rgba(0,0,0,.5);overflow:hidden;z-index:4}
+.pop .row{display:grid;align-items:center;gap:var(--s3);padding:7px var(--s3);font-size:13px;color:var(--text-body)}
+.pop .row.on{background:var(--accent-bg);color:var(--text-primary)}
+.pop .row .mono{font:13px var(--mono);color:var(--text-primary)}
+.pop .row .sub{color:var(--text-muted);font-size:12px}
+.pop .foot{display:flex;gap:var(--s3);padding:7px var(--s3);border-top:1px solid var(--track);font-size:12px;color:var(--text-muted)}
+.ico{width:18px;height:18px;border-radius:var(--r-icon);display:grid;place-items:center;font:600 10px var(--ui);color:var(--on-accent)}
+.ico.dir{background:var(--a-blue)}.ico.file{background:var(--text-muted)}.ico.br{background:var(--a-magenta)}
+
+/* search bar */
+.find{position:absolute;top:50px;right:var(--s4);width:360px;display:flex;align-items:center;gap:var(--s2);padding:6px 6px 6px var(--s3);background:rgba(48,49,56,.97);border:1px solid rgba(255,153,133,.55);border-radius:var(--r-control);box-shadow:0 12px 30px rgba(0,0,0,.45);z-index:4}
+.find input{flex:1;background:none;border:0;color:var(--text-primary);font:13px var(--mono);outline:none}
+.find .count{white-space:nowrap;font-size:12px;color:var(--text-muted)}
+.find button{background:var(--bg-surface);border:1px solid var(--border);color:var(--text-body);border-radius:5px;width:24px;height:24px;font-size:12px;cursor:pointer}
+.find button.on{background:var(--accent-bg);color:var(--accent-fg);border-color:rgba(255,153,133,.45)}
+.mark{position:absolute;right:3px;width:4px;height:3px;border-radius:2px;background:var(--warning)}
+
+/* history (ctrl+r) */
+.overlay{position:absolute;inset:0;background:rgba(16,17,20,.45);z-index:3}
+.hist{left:50%;transform:translateX(-50%);bottom:var(--s5);width:min(760px,92%)}
+.hist .q{display:flex;gap:var(--s2);align-items:center;padding:var(--s3);border-bottom:1px solid var(--track);font:13px var(--mono);color:var(--text-primary)}
+.hist .q span:first-child{font:500 12px var(--ui);color:var(--accent-fg)}
+.hist .row{grid-template-columns:1fr 150px 64px 22px}
+.hist .when{font-size:12px;color:var(--text-muted);text-align:right}
+.hist .code{font:12px var(--mono);text-align:center;border-radius:var(--r-icon);padding:1px 0}
+.hist .code.ok{color:var(--success-bright)}.hist .code.bad{color:var(--danger);background:rgba(255,107,107,.1)}
+.hist .dir{font-size:12px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* AI card */
+.ai{background:linear-gradient(var(--bg-surface),var(--bg-surface)) padding-box, linear-gradient(135deg,rgba(255,153,133,.7),rgba(154,200,255,.35)) border-box;border:1px solid transparent;border-radius:var(--r-card);padding:var(--s4)}
+.ai h3{margin:0 0 2px;font:600 15px var(--ui);color:var(--text-primary)}
+.ai p{margin:0 0 var(--s3);color:var(--text-muted);font-size:13px}
+.steps{display:grid;gap:6px}
+.step{display:grid;grid-template-columns:20px 1fr auto;gap:var(--s2);align-items:center;background:var(--bg-base);border:1px solid var(--border);border-radius:var(--r-control);padding:7px var(--s2)}
+.step .n{font:600 11px var(--ui);color:var(--text-muted);text-align:center}
+.step code{font:13px var(--mono);color:var(--text-primary)}
+.step small{color:var(--text-muted);font-size:12px}
+.btn{font:650 13px var(--ui);border-radius:var(--r-control);padding:6px 12px;border:1px solid var(--border);background:var(--bg-raised);color:var(--text-primary);cursor:pointer}
+.btn.pri{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.btn.sm{padding:3px 8px;font-size:12px}
+.row-actions{display:flex;gap:var(--s2);margin-top:var(--s3);align-items:center}
+.row-actions .sp{flex:1}
+.why{font-size:12px;color:var(--text-muted)}
+
+/* themes & settings */
+.sheet{position:absolute;inset:40px 0 0 0;padding:var(--s5) var(--s6);overflow:hidden}
+.sheet h2{margin:0 0 4px;font:700 25px var(--ui);letter-spacing:-.8px;color:var(--text-primary)}
+.sheet .lede{margin:0 0 var(--s5);color:var(--text-muted)}
+.themes{display:grid;grid-template-columns:repeat(3,1fr);gap:var(--s4)}
+.theme{border-radius:var(--r-card);border:1px solid var(--border);overflow:hidden;background:var(--bg-surface);cursor:pointer}
+.theme.on{border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,153,133,.18)}
+.theme .prev{height:110px;padding:var(--s3);font:12px/1.55 var(--mono)}
+.theme .cap{display:flex;justify-content:space-between;align-items:center;padding:var(--s2) var(--s3);font-size:13px;color:var(--text-primary);border-top:1px solid var(--border)}
+.theme .sw{display:flex;gap:3px}.theme .sw i{width:10px;height:10px;border-radius:3px}
+.set{display:grid;grid-template-columns:180px 1fr;gap:var(--s5);height:100%}
+.set nav{display:flex;flex-direction:column;gap:2px}
+.set nav a{padding:7px var(--s3);border-radius:var(--r-control);color:var(--text-muted);text-decoration:none;font-size:13px}
+.set nav a.on{background:var(--accent-bg);color:var(--accent-fg)}
+.group{background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--r-card);margin-bottom:var(--s4)}
+.field{display:grid;grid-template-columns:1fr auto;gap:var(--s3);align-items:center;padding:0 var(--s4);min-height:48px}
+.field + .field{border-top:1px solid var(--border)}
+.field b{font-weight:500;color:var(--text-primary);display:block;font-size:14px}
+.field small{color:var(--text-muted);font-size:12px}
+.toggle{width:38px;height:22px;border-radius:var(--r-toggle);background:var(--track);position:relative}
+.toggle::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:var(--text-primary);transition:left var(--base)}
+.toggle.on{background:var(--accent)}.toggle.on::after{left:18px;background:var(--on-accent)}
+.slider{width:220px;display:flex;align-items:center;gap:var(--s2);font:12px var(--mono);color:var(--text-muted)}
+.slider .t{flex:1;height:4px;border-radius:2px;background:var(--track);position:relative}
+.slider .t i{position:absolute;inset:0 auto 0 0;border-radius:2px;background:var(--accent)}
+.slider .t b{position:absolute;top:-6px;width:16px;height:16px;border-radius:50%;background:var(--text-primary);margin-left:-8px}
+.select{font:13px var(--ui);color:var(--text-primary);background:var(--bg-raised);border:1px solid var(--border);border-radius:var(--r-control);padding:5px 10px;min-width:180px;display:flex;justify-content:space-between;gap:var(--s3)}
+.seg{display:flex;background:var(--bg-raised);border-radius:var(--r-control);padding:2px}
+.seg span{font-size:12px;padding:4px 10px;border-radius:5px;color:var(--text-muted)}
+.seg span.on{background:var(--accent-bg);color:var(--accent-fg)}
+
+/* empty tab */
+.empty{flex:1;display:flex;flex-direction:column;justify-content:center;padding:0 12%}
+.empty h2{font:700 25px var(--ui);letter-spacing:-.8px;color:var(--text-primary);margin:0 0 6px}
+.empty p{color:var(--text-muted);margin:0 0 var(--s5);max-width:52ch}
+.recent{display:grid;gap:6px;max-width:560px}
+.recent .r{display:grid;align-items:center;grid-template-columns:1fr auto;gap:var(--s3);padding:var(--s2) var(--s3);border-radius:var(--r-control);border:1px solid var(--border);background:var(--bg-surface)}
+.recent .r b{color:var(--text-primary);font-weight:600;font-size:13px}
+.recent .r span{color:var(--text-muted);font-size:12px}
+
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media (max-width:900px){.win{grid-template-columns:64px 1fr}.tab b,.tab span,.tab em,.side h2,.newtab span{display:none}.pane + .pane{display:none}.themes{grid-template-columns:1fr 1fr}.set{grid-template-columns:1fr}.set nav{display:none}}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="intro">
+    <div>
+      <h1>Coral, pantallas para revisar</h1>
+      <p>Ocho pantallas con los tokens reales de <code>coral_theme</code>. Elige una arriba. Los textos y comandos son ejemplos de un día normal en tus proyectos.</p>
+    </div>
+    <div class="switcher" role="tablist" aria-label="Pantallas">
+      <button role="tab" aria-selected="true" data-s="main">Ventana principal</button>
+      <button role="tab" aria-selected="false" data-s="complete">Completado</button>
+      <button role="tab" aria-selected="false" data-s="find">Buscar ⌘F</button>
+      <button role="tab" aria-selected="false" data-s="hist">Historial ⌃R</button>
+      <button role="tab" aria-selected="false" data-s="ai">Proyecto con IA</button>
+      <button role="tab" aria-selected="false" data-s="themes">Temas</button>
+      <button role="tab" aria-selected="false" data-s="settings">Ajustes</button>
+      <button role="tab" aria-selected="false" data-s="empty">Pestaña nueva</button>
+    </div>
+  </div>
+
+<!-- Shared sidebar is duplicated per screen so each one stands alone. -->
+<template id="side">
+  <aside class="side" aria-label="Pestañas">
+    <h2>Pestañas <kbd>⌘T</kbd></h2>
+    <div class="tab sel"><i class="dot run"></i><div><b>creador-videos</b><span>npm run dev · :5173</span></div><em>⌘1</em></div>
+    <div class="tab"><i class="dot err"></i><div><b>enviared-managment</b><span>prisma migrate falló</span></div><em>⌘2</em></div>
+    <div class="tab"><i class="dot ok"></i><div><b>Terminal</b><span>main · limpio</span></div><em>⌘3</em></div>
+    <div class="tab"><i class="dot"></i><div><b>deploy@vps-01</b><span>ssh · hace 12 min</span></div><em>⌘4</em></div>
+    <div class="grow"></div>
+    <button class="newtab"><b style="color:var(--accent)">+</b><span>Nueva pestaña</span></button>
+  </aside>
+</template>
+
+<!-- 1. MAIN -->
+<section class="screen on" id="main">
+<div class="win">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <slot-side></slot-side>
+  <div class="main">
+    <div class="pane">
+      <div class="panehead"><span class="path">~/GitHub/creador-videos</span><span class="chip git">main</span><span class="chip node">node 22</span><span class="sp"></span><span>⌘D divide</span></div>
+      <div class="scroll">
+        <div class="block">
+          <div class="bmeta"><span class="ok">✓</span><span>hace 3 min</span><span>· 1,8 s</span><span class="sp"></span></div>
+          <div class="cmd"><span class="p">›</span> git pull --rebase</div>
+          <pre><span class="d">From github.com:handark/creador-videos</span>
+   a41c2e9..7f03b1d  main       -&gt; origin/main
+Successfully rebased and updated refs/heads/main.</pre>
+        </div>
+        <div class="block sel">
+          <div class="bmeta"><span style="color:var(--accent)">●</span><span>corriendo · 42 min</span><span class="sp"></span><span class="k">⌘↑</span><span>bloque anterior</span></div>
+          <div class="cmd"><span class="p">›</span> npm run dev</div>
+          <pre>  <span class="g">VITE v7.2.1</span>  ready in <b>412 ms</b>
+
+  <span class="g">➜</span>  Local:   <span class="c">http://localhost:5173/</span>
+  <span class="d">➜  Network: use --host to expose</span>
+  <span class="d">21:14:07</span> <span class="b">[vite]</span> hmr update /ui/recorder.ts</pre>
+        </div>
+      </div>
+      <div class="editor focus">
+        <div class="ectx"><span>zsh</span><span>·</span><span>~/GitHub/creador-videos</span></div>
+        <div class="eline"><span class="tk-cmd">git</span> commit -m <span class="tk-str">"fix: recorte del área</span><span class="caret"></span><span class="ghost"> de grabación"</span></div>
+        <div class="ehint"><span><kbd>→</kbd> aceptar sugerencia</span><span><kbd>⇧↩</kbd> nueva línea</span><span><kbd>⌘K</kbd> pedir a la IA</span></div>
+      </div>
+    </div>
+    <div class="pane dim">
+      <div class="panehead"><span class="path">~/GitHub/enviared-managment</span><span class="chip git">feat/reportes</span></div>
+      <div class="scroll">
+        <div class="block err">
+          <div class="bmeta"><span class="bad">✕ código 1</span><span>hace 6 min</span><span>· 3,2 s</span></div>
+          <div class="cmd"><span class="p">›</span> npx prisma migrate dev</div>
+          <pre><span class="r">Error: P1001</span>: Can't reach database server at
+<span class="y">localhost:5432</span>
+
+Please make sure your database server is running.</pre>
+          <div class="fix"><span>Arranca la base:</span><code>docker compose up -d db</code><span class="sp"></span><button class="btn sm">Ejecutar</button></div>
+        </div>
+      </div>
+      <div class="editor">
+        <div class="ectx"><span>zsh</span><span>·</span><span>~/GitHub/enviared-managment</span></div>
+        <div class="eline"><span class="tk-bad">dokcer</span> compose up -d db</div>
+        <div class="ehint"><span style="color:var(--danger)">Comando no encontrado. ¿Quisiste decir <b style="color:var(--text-primary)">docker</b>?</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="status"><span>zsh 5.9</span><span>120 fps</span><span>tecla → frame 6 ms</span><span class="sp"></span><span>UTF-8</span><span>200×50</span></div>
+</div>
+<p class="note"><b>Qué mirar:</b> cada comando es un bloque con estado, hora y duración. El bloque con error se tiñe y trae un arreglo de un clic. El editor de abajo es un campo de texto real: clic para mover el cursor, selección, multilínea con ⇧↩, sugerencia en gris que aceptas con →, y subrayado ondulado cuando el comando no existe. El panel derecho está atenuado porque no tiene el foco.</p>
+</section>
+
+<!-- 2. COMPLETION -->
+<section class="screen" id="complete">
+<div class="win">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <slot-side></slot-side>
+  <div class="main"><div class="pane">
+    <div class="panehead"><span class="path">~/GitHub/creador-videos</span><span class="chip git">main</span></div>
+    <div class="scroll">
+      <div class="block">
+        <div class="bmeta"><span class="ok">✓</span><span>hace 1 min</span><span>· 0,2 s</span></div>
+        <div class="cmd"><span class="p">›</span> git status -sb</div>
+        <pre><span class="g">## main...origin/main</span>
+ <span class="r">M</span> ui/recorder.ts
+ <span class="r">M</span> ui/style.css</pre>
+      </div>
+    </div>
+    <div class="pop" style="left:var(--s3);bottom:120px;width:440px" role="listbox" aria-label="Ramas">
+      <div class="row on" style="grid-template-columns:18px 1fr auto"><i class="ico br">⑂</i><span class="mono">feat/zoom-suave</span><span class="sub">hace 2 días · tú</span></div>
+      <div class="row" style="grid-template-columns:18px 1fr auto"><i class="ico br">⑂</i><span class="mono">feat/atajos-globales</span><span class="sub">hace 5 días</span></div>
+      <div class="row" style="grid-template-columns:18px 1fr auto"><i class="ico br">⑂</i><span class="mono">fix/audio-desfasado</span><span class="sub">hace 2 semanas</span></div>
+      <div class="row" style="grid-template-columns:18px 1fr auto"><i class="ico br">⑂</i><span class="mono">origin/release-1.4</span><span class="sub">remota</span></div>
+      <div class="foot"><span><span class="k">↑↓</span> moverse</span><span><span class="k">↩</span> o <span class="k">⇥</span> completar</span><span><span class="k">esc</span> cerrar</span></div>
+    </div>
+    <div class="editor focus">
+      <div class="ectx"><span>zsh</span><span>·</span><span>~/GitHub/creador-videos</span></div>
+      <div class="eline"><span class="tk-cmd">git</span> switch feat/<span class="caret"></span><span class="ghost">zoom-suave</span></div>
+      <div class="ehint"><span>4 ramas coinciden</span></div>
+    </div>
+  </div></div>
+  <div class="status"><span>zsh 5.9</span><span class="sp"></span><span>200×50</span></div>
+</div>
+<p class="note"><b>Qué mirar:</b> ⇥ abre el menú junto al cursor. Sabe qué completa según el comando: ramas para <code>git switch</code>, carpetas para <code>cd</code>, scripts de <code>package.json</code> para <code>npm run</code>. Las ramas se ordenan por uso reciente.</p>
+</section>
+
+<!-- 3. FIND -->
+<section class="screen" id="find">
+<div class="win">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <slot-side></slot-side>
+  <div class="main"><div class="pane">
+    <div class="panehead"><span class="path">~/GitHub/creador-videos</span><span class="chip git">main</span></div>
+    <div class="find" role="search">
+      <input value="warning" aria-label="Buscar en la salida">
+      <span class="count">3 de 7</span>
+      <button class="on" title="Distinguir mayúsculas">Aa</button>
+      <button title="Expresión regular">.*</button>
+      <button title="Anterior">↑</button><button title="Siguiente">↓</button>
+    </div>
+    <i class="mark" style="top:130px"></i><i class="mark" style="top:190px"></i><i class="mark" style="top:330px;background:var(--accent)"></i><i class="mark" style="top:420px"></i>
+    <div class="scroll">
+      <div class="block sel">
+        <div class="bmeta"><span class="ok">✓</span><span>hace 4 min</span><span>· 38,1 s</span><span class="sp"></span><span>7 resultados en este bloque</span></div>
+        <div class="cmd"><span class="p">›</span> npm run build</div>
+        <pre>vite v7.2.1 building for production...
+<span class="g">✓</span> 214 modules transformed.
+<span class="y"><span class="hl">warning</span></span>: ui/recorder.ts (88:11) 'stream' is possibly null
+<span class="y"><span class="hl">warning</span></span>: ui/recorder.ts (131:4) unused variable 'fps'
+<span class="y"><span class="hl cur">warning</span></span>: ui/editor.ts (12:1) circular import of ./timeline
+dist/index.html                  0.62 kB
+dist/assets/index-Bq1x.css      18.40 kB │ gzip:  4.11 kB
+dist/assets/index-Dk9a.js      402.77 kB │ gzip: 121.30 kB
+<span class="y"><span class="hl">warning</span></span>: chunk index-Dk9a.js is larger than 400 kB
+<span class="g">✓</span> built in 38.1s</pre>
+      </div>
+    </div>
+    <div class="editor"><div class="eline"><span class="caret"></span></div></div>
+  </div></div>
+  <div class="status"><span>Buscando en 12 480 líneas</span><span class="sp"></span><span><span class="k">⌘G</span> siguiente</span></div>
+</div>
+<p class="note"><b>Qué mirar:</b> la búsqueda cubre todo el historial de la pestaña, no solo lo visible. Las marcas en el borde derecho dicen dónde hay más resultados. El resultado actual se pinta sólido; el resto, translúcido.</p>
+</section>
+
+<!-- 4. HISTORY -->
+<section class="screen" id="hist">
+<div class="win">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <slot-side></slot-side>
+  <div class="main"><div class="pane">
+    <div class="panehead"><span class="path">~/GitHub/enviared-managment</span><span class="chip git">feat/reportes</span></div>
+    <div class="scroll"></div>
+    <div class="overlay"></div>
+    <div class="pop hist" role="listbox" aria-label="Historial">
+      <div class="q"><span>Historial</span><span>prisma</span><span class="caret"></span><span class="sp" style="flex:1"></span><span class="seg"><span class="on">Esta carpeta</span><span>Todas</span></span></div>
+      <div class="row on"><span class="mono">npx prisma migrate dev --name reportes_mensuales</span><span class="dir">ayer 18:40 · 4,1 s</span><span class="code ok">0</span><span></span></div>
+      <div class="row"><span class="mono">npx prisma migrate dev</span><span class="dir">hoy 21:08 · 3,2 s</span><span class="code bad">1</span><span></span></div>
+      <div class="row"><span class="mono">npx prisma studio</span><span class="dir">ayer 17:02 · 1 h 12 min</span><span class="code ok">0</span><span></span></div>
+      <div class="row"><span class="mono">npx prisma generate</span><span class="dir">lun 10:15 · 2,0 s</span><span class="code ok">0</span><span></span></div>
+      <div class="row"><span class="mono">npx prisma db seed</span><span class="dir">lun 10:11 · 9,7 s</span><span class="code bad">130</span><span></span></div>
+      <div class="foot"><span><span class="k">↩</span> pegar en el editor</span><span><span class="k">⌘↩</span> ejecutar</span><span><span class="k">⇥</span> cambiar alcance</span><span style="flex:1"></span><span>Código 130 = cancelado con ⌃C</span></div>
+    </div>
+    <div class="editor"><div class="eline"><span class="caret"></span></div></div>
+  </div></div>
+  <div class="status"><span>2 314 comandos guardados</span><span class="sp"></span></div>
+</div>
+<p class="note"><b>Qué mirar:</b> ⌃R reemplaza la búsqueda de zsh. Cada comando muestra cuándo corrió, cuánto tardó y su código de salida, y se filtra por la carpeta actual o por todas. ↩ lo deja en el editor para retocarlo antes de ejecutar.</p>
+</section>
+
+<!-- 5. AI PROJECT -->
+<section class="screen" id="ai">
+<div class="win">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <slot-side></slot-side>
+  <div class="main"><div class="pane">
+    <div class="panehead"><span class="path">~/GitHub/nuevo-dashboard</span><span class="chip git">main</span><span class="chip node">node 22</span></div>
+    <div class="scroll">
+      <div class="block">
+        <div class="bmeta"><span class="ok">✓</span><span>ahora</span><span>· 2,4 s</span></div>
+        <div class="cmd"><span class="p">›</span> git clone git@github.com:handark/nuevo-dashboard.git &amp;&amp; cd nuevo-dashboard</div>
+        <pre>Cloning into 'nuevo-dashboard'...
+Receiving objects: 100% (1284/1284), 2.31 MiB | 9.8 MiB/s, done.</pre>
+      </div>
+      <div class="ai">
+        <h3>Proyecto Next.js 16 con Prisma y pnpm</h3>
+        <p>Lo deduje de <code>package.json</code>, <code>pnpm-lock.yaml</code>, <code>prisma/schema.prisma</code> y <code>.env.example</code>. Para arrancarlo:</p>
+        <div class="steps">
+          <div class="step"><span class="n">1</span><code>pnpm install</code><small>dependencias</small></div>
+          <div class="step"><span class="n">2</span><code>cp .env.example .env.local</code><small>falta DATABASE_URL</small></div>
+          <div class="step"><span class="n">3</span><code>pnpm prisma migrate dev</code><small>crea las tablas</small></div>
+          <div class="step"><span class="n">4</span><code>pnpm dev</code><small>abre :3000</small></div>
+        </div>
+        <div class="row-actions"><button class="btn pri">Ejecutar los 4 pasos</button><button class="btn">Copiar al editor</button><span class="sp"></span><span class="why">Te pediré confirmar antes de cada paso</span></div>
+      </div>
+    </div>
+    <div class="editor focus">
+      <div class="ectx"><span>zsh</span><span>·</span><span>~/GitHub/nuevo-dashboard</span></div>
+      <div class="eline"><span class="caret"></span><span class="ghost">pnpm install</span></div>
+      <div class="ehint"><span><kbd>→</kbd> aceptar</span><span>Siguiente comando sugerido según el proyecto</span></div>
+    </div>
+  </div></div>
+  <div class="status"><span>IA: local primero, nube solo si lo activas</span><span class="sp"></span></div>
+</div>
+<p class="note"><b>Qué mirar:</b> al entrar en una carpeta nueva, Coral lee los archivos del proyecto y propone cómo arrancarlo. Nunca ejecuta nada sin tu confirmación. La sugerencia en gris del editor sale primero de tu historial, luego del completado y solo al final del modelo, como hace Warp.</p>
+</section>
+
+<!-- 6. THEMES -->
+<section class="screen" id="themes">
+<div class="win">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <slot-side></slot-side>
+  <div class="main"><div class="pane">
+    <div class="panehead"><span class="path">Temas</span><span class="sp"></span><span><span class="k">⌘,</span> ajustes</span></div>
+    <div class="sheet">
+      <h2>Temas</h2>
+      <p class="lede">El cambio se ve al instante en todas las pestañas. Puedes crear el tuyo desde una imagen o editando un archivo TOML.</p>
+      <div class="themes">
+        <div class="theme on" tabindex="0"><div class="prev" style="background:#16171b;color:#e6e6ea"><span style="color:#ff9985">›</span> git status<br><span style="color:#5fd3a8">## main</span><br><span style="color:#ff6b6b">M</span> ui/recorder.ts<br><span style="color:#767884"># 2 cambios</span></div><div class="cap"><span>Coral Dark</span><span class="sw"><i style="background:#ff9985"></i><i style="background:#5fd3a8"></i><i style="background:#7fb2ff"></i><i style="background:#f3ca78"></i></span></div></div>
+        <div class="theme" tabindex="0"><div class="prev" style="background:#f6f4f2;color:#2b2c33"><span style="color:#c4513d">›</span> git status<br><span style="color:#1e7d5f">## main</span><br><span style="color:#c43c3c">M</span> ui/recorder.ts<br><span style="color:#8a8c96"># 2 cambios</span></div><div class="cap"><span>Coral Light</span><span class="sw"><i style="background:#c4513d"></i><i style="background:#1e7d5f"></i><i style="background:#2f6fc4"></i><i style="background:#a77a12"></i></span></div></div>
+        <div class="theme" tabindex="0"><div class="prev" style="background:#0f1a1c;color:#d8e6e3"><span style="color:#6fd6dc">›</span> git status<br><span style="color:#8fe3a1">## main</span><br><span style="color:#ff8f8f">M</span> ui/recorder.ts<br><span style="color:#5d7a77"># 2 cambios</span></div><div class="cap"><span>Marea</span><span class="sw"><i style="background:#6fd6dc"></i><i style="background:#8fe3a1"></i><i style="background:#9ac8ff"></i><i style="background:#ffd98f"></i></span></div></div>
+        <div class="theme" tabindex="0"><div class="prev" style="background:#1b1625;color:#e8e2f2"><span style="color:#d7a0f0">›</span> git status<br><span style="color:#79ddbc">## main</span><br><span style="color:#ff8fae">M</span> ui/recorder.ts<br><span style="color:#7d7290"># 2 cambios</span></div><div class="cap"><span>Medianoche</span><span class="sw"><i style="background:#d7a0f0"></i><i style="background:#79ddbc"></i><i style="background:#9ac8ff"></i><i style="background:#ffd98f"></i></span></div></div>
+        <div class="theme" tabindex="0"><div class="prev" style="background:#000;color:#fff"><span style="color:#ffb19e">›</span> git status<br><span style="color:#79ddbc">## main</span><br><span style="color:#ff8f8f">M</span> ui/recorder.ts<br><span style="color:#b8b9c2"># 2 cambios</span></div><div class="cap"><span>Alto contraste</span><span class="sw"><i style="background:#ffb19e"></i><i style="background:#79ddbc"></i><i style="background:#9ac8ff"></i><i style="background:#ffd98f"></i></span></div></div>
+        <div class="theme" tabindex="0" style="border-style:dashed;display:grid;place-items:center;text-align:center;padding:var(--s5)"><div><b style="color:var(--text-primary);font-size:15px">Crear tema</b><p style="margin:4px 0 var(--s3);color:var(--text-muted);font-size:13px">Desde una imagen, desde cero o importando un tema de Ghostty o Warp.</p><button class="btn sm">Empezar</button></div></div>
+      </div>
+    </div>
+  </div></div>
+  <div class="status"><span>Tema: Coral Dark</span><span class="sp"></span><span>Sigue el modo del sistema</span></div>
+</div>
+<p class="note"><b>Qué mirar:</b> cada tarjeta es una vista previa real con la paleta del tema. Todos los temas incluidos pasan WCAG AA en texto, igual que Coral Dark hoy (lo comprueban los tests de <code>coral_theme</code>).</p>
+</section>
+
+<!-- 7. SETTINGS -->
+<section class="screen" id="settings">
+<div class="win">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <slot-side></slot-side>
+  <div class="main"><div class="pane">
+    <div class="panehead"><span class="path">Ajustes</span><span class="sp"></span><span>Se guardan en ~/.config/coral/config.toml</span></div>
+    <div class="sheet">
+      <div class="set">
+        <nav><a class="on" href="#">Apariencia</a><a href="#">Pestañas y paneles</a><a href="#">Editor</a><a href="#">IA</a><a href="#">Shell y SSH</a><a href="#">Atajos</a><a href="#">Privacidad</a></nav>
+        <div>
+          <h2>Apariencia</h2>
+          <p class="lede">Ventana, texto y cursor.</p>
+          <div class="group">
+            <div class="field"><div><b>Opacidad de la ventana</b><small>Por debajo de 100 % se activa el desenfoque</small></div><div class="slider"><span class="t"><i style="width:94%"></i><b style="left:94%"></b></span><span>94 %</span></div></div>
+            <div class="field"><div><b>Desenfoque del fondo</b></div><div class="slider"><span class="t"><i style="width:60%"></i><b style="left:60%"></b></span><span>30 px</span></div></div>
+            <div class="field"><div><b>Pestañas</b><small>Verticales a la izquierda por defecto</small></div><div class="seg"><span class="on">Verticales</span><span>Arriba</span><span>Ocultas</span></div></div>
+          </div>
+          <div class="group">
+            <div class="field"><div><b>Fuente</b></div><div class="select"><span>SF Mono</span><span>⌄</span></div></div>
+            <div class="field"><div><b>Tamaño</b></div><div class="slider"><span class="t"><i style="width:40%"></i><b style="left:40%"></b></span><span>13 pt</span></div></div>
+            <div class="field"><div><b>Ligaduras</b><small>-&gt; =&gt; != en fuentes que las tienen</small></div><i class="toggle on" role="switch" aria-checked="true"></i></div>
+          </div>
+          <div class="group">
+            <div class="field"><div><b>Cursor</b></div><div class="seg"><span class="on">Bloque</span><span>Barra</span><span>Subrayado</span></div></div>
+            <div class="field"><div><b>Parpadeo</b></div><i class="toggle" role="switch" aria-checked="false"></i></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div></div>
+  <div class="status"><span>Cambios aplicados</span><span class="sp"></span></div>
+</div>
+<p class="note"><b>Qué mirar:</b> todo lo que ves aquí también se puede escribir a mano en el archivo de configuración, y el archivo se recarga en vivo. Las filas miden 48 px como en tu grabador de pantalla.</p>
+</section>
+
+<!-- 8. EMPTY -->
+<section class="screen" id="empty">
+<div class="win">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <slot-side></slot-side>
+  <div class="main"><div class="pane">
+    <div class="panehead"><span class="path">~</span></div>
+    <div class="empty">
+      <h2>¿Dónde trabajas ahora?</h2>
+      <p>Escribe un comando abajo o vuelve a una carpeta reciente. Coral recuerda la última rama y el último comando de cada una.</p>
+      <div class="recent">
+        <div class="r"><div><b>creador-videos</b><br><span>~/GitHub · main · npm run dev</span></div><span class="k">⌘⇧1</span></div>
+        <div class="r"><div><b>enviared-managment</b><br><span>~/GitHub · feat/reportes · prisma migrate dev</span></div><span class="k">⌘⇧2</span></div>
+        <div class="r"><div><b>deploy@vps-01</b><br><span>SSH · el editor sigue funcionando allí</span></div><span class="k">⌘⇧3</span></div>
+      </div>
+    </div>
+    <div class="editor focus">
+      <div class="ectx"><span>zsh</span><span>·</span><span>~</span></div>
+      <div class="eline"><span class="caret"></span><span class="ghost">cd ~/GitHub/creador-videos</span></div>
+    </div>
+  </div></div>
+  <div class="status"><span>zsh 5.9</span><span class="sp"></span></div>
+</div>
+<p class="note"><b>Qué mirar:</b> una pestaña nueva no es una pantalla negra: ofrece volver a donde estabas, y la sugerencia ya apunta a tu carpeta más usada.</p>
+</section>
+</div>
+
+<script>
+const side = document.getElementById('side');
+document.querySelectorAll('slot-side').forEach(s => s.replaceWith(side.content.cloneNode(true)));
+const tabs = document.querySelectorAll('.switcher button');
+function show(id){
+  tabs.forEach(b => b.setAttribute('aria-selected', b.dataset.s === id));
+  document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === id));
+  history.replaceState(null, '', '#' + id);
+}
+tabs.forEach(b => b.addEventListener('click', () => show(b.dataset.s)));
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  const i = [...tabs].findIndex(b => b.getAttribute('aria-selected') === 'true');
+  if (e.key === 'ArrowRight') show(tabs[(i + 1) % tabs.length].dataset.s);
+  if (e.key === 'ArrowLeft') show(tabs[(i - 1 + tabs.length) % tabs.length].dataset.s);
+});
+if (location.hash && document.getElementById(location.hash.slice(1))) show(location.hash.slice(1));
+</script>
+</body>
+</html>

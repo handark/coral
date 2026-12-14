@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Runs cargo with the toolchain extras this repo needs during Phase 0:
+# - Zig 0.15 for libghostty-vt-sys 0.2.2, which pins a Ghostty commit that
+#   requires it (brew install zig@0.15; it is keg-only).
+set -euo pipefail
+ZIG15="$(brew --prefix zig@0.15 2>/dev/null || true)/bin"
+if [[ -x "$ZIG15/zig" ]]; then
+  export PATH="$ZIG15:$PATH"
+fi
+exec cargo "$@"

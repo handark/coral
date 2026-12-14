@@ -1,0 +1,14 @@
+{
+  "backend": "alacritty_terminal",
+  "grid": "200x50",
+  "scrollback_lines": 100000,
+  "plain_mb_s": 115.2,
+  "ansi16_mb_s": 98.9,
+  "truecolor_stress_mb_s": 146.3,
+  "unicode_mb_s": 128.2,
+  "cursor_mb_s": 121.2,
+  "snapshot_p50_ms": 0.171,
+  "snapshot_p99_ms": 0.241,
+  "scrollback_rows_kept": 100000,
+  "scrollback_footprint_mb": 508
+}

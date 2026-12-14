@@ -1,0 +1,14 @@
+{
+  "backend": "libghostty-vt",
+  "grid": "200x50",
+  "scrollback_lines": 100000,
+  "plain_mb_s": 721.2,
+  "ansi16_mb_s": 257.9,
+  "truecolor_stress_mb_s": 58.8,
+  "unicode_mb_s": 270.4,
+  "cursor_mb_s": 199.7,
+  "snapshot_p50_ms": 0.354,
+  "snapshot_p99_ms": 0.443,
+  "scrollback_rows_kept": 100051,
+  "scrollback_footprint_mb": 166
+}

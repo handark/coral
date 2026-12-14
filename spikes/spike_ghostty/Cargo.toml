@@ -1,0 +1,15 @@
+[package]
+name = "spike_ghostty"
+description = "Phase 0 spike: terminal on GPUI with the ghostty VT backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+spike_common.workspace = true
+coral_theme.workspace = true
+libghostty-vt.workspace = true
+
+[lints]
+workspace = true

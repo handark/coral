@@ -1,0 +1,7 @@
+[env]
+# libghostty-vt-sys builds Zig in Debug whenever Cargo sets DEBUG=true, which
+# includes our release profile (line tables for profiling). Ghostty ships
+# ReleaseFast, so force it. apple_m1 matches rustc's default target CPU for
+# aarch64-apple-darwin, so both backends are compiled for the same hardware.
+LIBGHOSTTY_VT_SYS_OPTIMIZE = "ReleaseFast"
+LIBGHOSTTY_VT_SYS_CPU = "apple_m1"
