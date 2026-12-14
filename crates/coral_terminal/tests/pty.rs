@@ -184,3 +184,20 @@ fn exit_is_reported() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// Starts the user's real login shell and prints the first screen. Run by
+/// hand: `script/cargo test -p coral_terminal --test pty -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn login_shell_first_screen() {
+    let mut o = SessionOptions::new(
+        std::env::var("SHELL").unwrap_or("/bin/zsh".into()),
+        CORAL_DARK.terminal,
+    );
+    o.cols = 100;
+    o.rows = 10;
+    let s = Session::spawn(o, || {}).unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    let snap = wait_for(&s, "anything", |_| true);
+    println!("---\n{}\n---", snap.text());
+}
