@@ -460,6 +460,8 @@ fn paint_scrollbar(
 pub fn block_span(b: &BlockInfo, snap: &GridSnapshot) -> Option<(u32, u32)> {
     b.output_row?;
     let end = match b.end_row {
+        // Wiped by the screen clear it ran (`clear`): nothing to show.
+        Some(e) if e <= b.prompt_row => return None,
         Some(e) => e,
         None => snap
             .cursor
@@ -498,14 +500,18 @@ fn paint_blocks(
     let width = layout.cell_w * f32::from(snap.cols);
     let y_of = |row: u32| layout.origin.y + cell_h * (row.saturating_sub(top) as f32);
 
-    for (i, b) in snap.blocks.iter().enumerate() {
+    // Lines go between blocks, never above the first one on screen.
+    let mut after_block = false;
+    for b in snap.blocks.iter() {
         let Some((start, end)) = block_span(b, snap) else {
             // A fresh prompt still gets the line above it.
-            if i > 0 && b.prompt_row > top && b.prompt_row < bottom {
+            if after_block && b.prompt_row > top && b.prompt_row < bottom {
                 paint_separator(layout, y_of(b.prompt_row), width, theme, window);
             }
             continue;
         };
+        let first = !after_block;
+        after_block = true;
         if end <= top || start >= bottom {
             continue;
         }
@@ -516,7 +522,7 @@ fn paint_blocks(
         let selected = ov.selected_block == Some(b.id);
         let hovered = ov.hovered_block == Some(b.id);
 
-        if i > 0 && start >= top {
+        if !first && start >= top {
             paint_separator(layout, y_of(start), width, theme, window);
         }
         if b.failed()

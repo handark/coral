@@ -126,11 +126,29 @@ impl Vt {
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
-        // Feed up to each shell mark, then note where the cursor is.
+        // Feed up to each shell mark (and each screen wipe), then note
+        // where the cursor is.
+        let mut events: Vec<(usize, Option<crate::marks::Mark>)> = self
+            .marks
+            .scan(bytes)
+            .into_iter()
+            .map(|(end, m)| (end, Some(m)))
+            .collect();
+        events.extend(screen_wipes(bytes).map(|end| (end, None)));
+        events.sort_by_key(|(end, _)| *end);
         let mut start = 0;
-        for (end, mark) in self.marks.scan(bytes) {
+        for (end, mark) in events {
             self.term.vt_write(&bytes[start..end]);
             start = end;
+            let alternate = matches!(self.term.active_screen(), Ok(Screen::Alternate));
+            let Some(mark) = mark else {
+                // `clear` and Ctrl+L erase the screen in place: drop the
+                // blocks whose rows were wiped, so no bars are left behind.
+                if !alternate {
+                    self.blocks.screen_cleared(&self.term);
+                }
+                continue;
+            };
             if let crate::marks::Mark::Meta(key, value) = &mark {
                 let mut info = (*self.shell).clone();
                 match key.as_str() {
@@ -143,7 +161,7 @@ impl Vt {
                     self.shell = std::sync::Arc::new(info);
                 }
             }
-            if matches!(self.term.active_screen(), Ok(Screen::Alternate)) {
+            if alternate {
                 continue;
             }
             let pwd = self
@@ -445,6 +463,14 @@ impl Vt {
     }
 }
 
+/// Offsets just past each "erase whole screen" (`ESC [ 2 J` / `ESC [ 3 J`).
+fn screen_wipes(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    bytes.windows(4).enumerate().filter_map(|(i, w)| {
+        (w[0] == 0x1b && w[1] == b'[' && (w[2] == b'2' || w[2] == b'3') && w[3] == b'J')
+            .then_some(i + 4)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,6 +571,22 @@ mod tests {
         t.feed(format!("{cmd}\r\n\x1b]7777;cmd={cmd}\x07\x1b]133;C\x07").as_bytes());
         t.feed(output.as_bytes());
         t.feed(format!("\x1b]7777;dur_ms=1500\x07\x1b]133;D;{code}\x07").as_bytes());
+    }
+
+    #[test]
+    fn clear_drops_the_blocks_it_wiped() {
+        let mut t = vt(30, 8);
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]7777;cmd=ls\x07\x1b]133;C\x07a b\r\n\x1b]133;D;0\x07");
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07clear\r\n\x1b]7777;cmd=clear\x07\x1b]133;C\x07");
+        assert_eq!(t.blocks().len(), 2);
+        // The wipe, the end of `clear` and the next prompt in one read.
+        t.feed(b"\x1b[H\x1b[2J\x1b[3J\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+        let blocks = t.blocks();
+        assert_eq!(blocks.len(), 2, "{blocks:?}");
+        assert_eq!(blocks[0].command, "clear");
+        assert_eq!(blocks[0].prompt_row, blocks[1].prompt_row);
+        assert_eq!(blocks[1].prompt_row, 0);
+        assert_eq!(blocks[1].output_row, None);
     }
 
     #[test]

@@ -213,6 +213,25 @@ impl Blocks {
         list
     }
 
+    /// The screen was wiped (`clear`, Ctrl+L): earlier blocks have no rows
+    /// left, so they go. A command still running keeps going from the top.
+    pub fn screen_cleared(&mut self, term: &Terminal<'_, '_>) {
+        let running = self
+            .list
+            .pop()
+            .filter(|b| b.output.is_some() && !b.finished);
+        self.list.clear();
+        if let Some(mut b) = running
+            && let Some((point, _)) = cursor(term)
+            && let Ok(r) = term.track_grid_ref(point)
+        {
+            b.prompt = r;
+            b.output = term.track_grid_ref(point).ok();
+            self.list.push(b);
+        }
+        self.generation += 1;
+    }
+
     pub fn clear(&mut self) {
         self.list.clear();
         self.generation += 1;
