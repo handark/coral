@@ -1,0 +1,495 @@
+//! The libghostty-backed terminal.
+
+use std::time::Instant;
+
+use coral_theme::{Rgb, TerminalColors};
+use libghostty_vt::fmt::{Format, Formatter, FormatterOptions};
+use libghostty_vt::render::{CellIterator, CursorVisualStyle, RowIterator};
+use libghostty_vt::screen::{CellWide, GridRef, Screen};
+use libghostty_vt::selection::{FormatOptions, SelectLineOptions, SelectWordOptions, Selection};
+use libghostty_vt::style::{RgbColor, Underline};
+use libghostty_vt::terminal::{Mode, Point, PointCoordinate, PointSpace, ScrollViewport};
+use libghostty_vt::{RenderState, Terminal, TerminalOptions};
+
+use crate::grid::{Cell, CellFlags, CursorShape, GridSnapshot, ScreenPoint};
+
+/// Bytes the terminal wants written back to the PTY (device reports, etc.).
+pub type PtyWriter = Box<dyn FnMut(&[u8]) + Send>;
+
+/// How a selection grows while the mouse is dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectUnit {
+    Cell,
+    Word,
+    Line,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SelectionState {
+    unit: SelectUnit,
+    anchor: ScreenPoint,
+    head: ScreenPoint,
+}
+
+pub struct Vt {
+    term: Terminal<'static, 'static>,
+    render: RenderState<'static>,
+    rows_it: RowIterator<'static>,
+    cells_it: CellIterator<'static>,
+    selection: Option<SelectionState>,
+    fed_at: Instant,
+}
+
+fn to_rgb(c: RgbColor) -> Rgb {
+    Rgb::new(c.r, c.g, c.b)
+}
+
+fn to_vt(c: Rgb) -> RgbColor {
+    RgbColor {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+    }
+}
+
+fn coord(p: ScreenPoint) -> PointCoordinate {
+    PointCoordinate { x: p.col, y: p.row }
+}
+
+/// libghostty's `max_scrollback` is a byte budget for scrollback pages, not a
+/// line count, despite the crate docs (see ADR 0002). This converts lines to
+/// bytes: 8 bytes per cell plus row metadata, with headroom for page rounding
+/// and styles.
+pub fn scrollback_bytes(lines: usize, cols: u16) -> usize {
+    lines * (cols as usize * 8 + 16) * 3 / 2
+}
+
+impl Vt {
+    /// Creates a terminal. `scrollback` is in lines.
+    pub fn new(
+        cols: u16,
+        rows: u16,
+        scrollback: usize,
+        colors: &TerminalColors,
+        mut pty_writer: PtyWriter,
+    ) -> Self {
+        // Budget the scrollback for a wide window so resizing up keeps it.
+        let max_scrollback = scrollback_bytes(scrollback, cols.max(240));
+        let mut term = Terminal::new(TerminalOptions {
+            cols,
+            rows,
+            max_scrollback,
+        })
+        .expect("libghostty terminal");
+        let _ = term.on_pty_write(move |_term, data| pty_writer(data));
+        let mut vt = Self {
+            term,
+            render: RenderState::new().expect("render state"),
+            rows_it: RowIterator::new().expect("row iterator"),
+            cells_it: CellIterator::new().expect("cell iterator"),
+            selection: None,
+            fed_at: Instant::now(),
+        };
+        vt.set_colors(colors);
+        vt
+    }
+
+    /// Applies a theme's terminal colors. Programs that set their own colors
+    /// with OSC 4/10/11 keep them.
+    pub fn set_colors(&mut self, colors: &TerminalColors) {
+        let _ = self
+            .term
+            .set_default_fg_color(Some(to_vt(colors.foreground)));
+        let _ = self
+            .term
+            .set_default_bg_color(Some(to_vt(colors.background)));
+        let _ = self
+            .term
+            .set_default_cursor_color(Some(to_vt(colors.cursor)));
+        if let Ok(mut palette) = self.term.default_color_palette() {
+            for (i, c) in colors.ansi.iter().enumerate() {
+                palette.0[i] = to_vt(*c);
+            }
+            let _ = self.term.set_default_color_palette(Some(palette));
+        }
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.term.vt_write(bytes);
+        self.fed_at = Instant::now();
+    }
+
+    pub fn resize(&mut self, cols: u16, rows: u16, cell_w_px: u32, cell_h_px: u32) {
+        let _ = self.term.resize(cols, rows, cell_w_px, cell_h_px);
+    }
+
+    /// Scrolls the viewport by `delta` rows; negative goes up into history.
+    pub fn scroll(&mut self, delta: i32) {
+        self.term
+            .scroll_viewport(ScrollViewport::Delta(delta as isize));
+    }
+
+    pub fn scroll_to_bottom(&mut self) {
+        self.term.scroll_viewport(ScrollViewport::Bottom);
+    }
+
+    /// Puts `row` (a screen row) at the top of the viewport, clamped.
+    pub fn scroll_to_row(&mut self, row: u32) {
+        self.term.scroll_viewport(ScrollViewport::Row(row as usize));
+    }
+
+    /// Scrolls so `row` is visible, roughly centered, if it is not already.
+    pub fn reveal_row(&mut self, row: u32) {
+        let Ok(bar) = self.term.scrollbar() else {
+            return;
+        };
+        let top = bar.offset as u32;
+        let len = bar.len as u32;
+        if row < top || row >= top + len {
+            self.scroll_to_row(row.saturating_sub(len / 2));
+        }
+    }
+
+    // ----- selection -------------------------------------------------------
+
+    /// Starts a selection at `p`: a click (cell), double click (word) or
+    /// triple click (line).
+    pub fn select_start(&mut self, p: ScreenPoint, unit: SelectUnit) {
+        self.selection = Some(SelectionState {
+            unit,
+            anchor: p,
+            head: p,
+        });
+        self.apply_selection();
+    }
+
+    /// Moves the selection's free end to `p` while dragging.
+    pub fn select_extend(&mut self, p: ScreenPoint) {
+        if let Some(s) = &mut self.selection {
+            s.head = p;
+        }
+        self.apply_selection();
+    }
+
+    pub fn select_all(&mut self) {
+        self.selection = None;
+        let term = &self.term;
+        if let Ok(Some(all)) = term.select_all() {
+            let _ = term.set_selection(Some(&all));
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+        let _ = self.term.set_selection(None);
+    }
+
+    /// The selected text as plain text, soft wraps joined, trailing blanks
+    /// trimmed (what ⌘C copies).
+    pub fn selection_text(&self) -> Option<String> {
+        let opts = FormatOptions::new()
+            .with_emit_format(Format::Plain)
+            .with_unwrap(true)
+            .with_trim(true);
+        let bytes = self.term.format_selection_alloc(None, opts).ok()??;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        (!text.is_empty()).then_some(text)
+    }
+
+    fn grid_ref(&self, p: ScreenPoint) -> Option<GridRef<'_>> {
+        self.term.grid_ref(Point::Screen(coord(p))).ok()
+    }
+
+    fn screen_point(&self, r: &GridRef<'_>) -> Option<ScreenPoint> {
+        self.term
+            .point_from_grid_ref(r, PointSpace::Screen)
+            .ok()
+            .flatten()
+            .map(|c| ScreenPoint::new(c.y, c.x))
+    }
+
+    /// The (start, end) of the unit around `p`, inclusive, in screen points.
+    fn unit_bounds(&self, p: ScreenPoint, unit: SelectUnit) -> Option<(ScreenPoint, ScreenPoint)> {
+        let r = self.grid_ref(p)?;
+        let sel = match unit {
+            SelectUnit::Cell => return Some((p, p)),
+            SelectUnit::Word => self.term.select_word(SelectWordOptions::new(r)).ok()??,
+            SelectUnit::Line => self.term.select_line(SelectLineOptions::new(r)).ok()??,
+        };
+        Some((
+            self.screen_point(&sel.start())?,
+            self.screen_point(&sel.end())?,
+        ))
+    }
+
+    fn apply_selection(&mut self) {
+        let Some(s) = self.selection else {
+            let _ = self.term.set_selection(None);
+            return;
+        };
+        let (Some(a), Some(h)) = (
+            self.unit_bounds(s.anchor, s.unit),
+            self.unit_bounds(s.head, s.unit),
+        ) else {
+            // Clicked on blank space with word/line units: fall back to cells.
+            let (start, end) = (s.anchor.min(s.head), s.anchor.max(s.head));
+            self.install(start, end);
+            return;
+        };
+        let start = a.0.min(h.0);
+        let end = a.1.max(h.1);
+        // A plain click with no drag selects nothing.
+        if s.unit == SelectUnit::Cell && s.anchor == s.head {
+            let _ = self.term.set_selection(None);
+            return;
+        }
+        self.install(start, end);
+    }
+
+    fn install(&self, start: ScreenPoint, end: ScreenPoint) {
+        let (Some(a), Some(b)) = (self.grid_ref(start), self.grid_ref(end)) else {
+            return;
+        };
+        let sel = Selection::new(a, b, false);
+        let _ = self.term.set_selection(Some(&sel));
+    }
+
+    /// True while a selection is installed.
+    pub fn has_selection(&self) -> bool {
+        self.selection_text().is_some()
+    }
+
+    // ----- text ------------------------------------------------------------
+
+    /// Every row of the active screen (scrollback included) as plain text,
+    /// one entry per row, without joining soft wraps, so `lines[i]` is
+    /// screen row `i`.
+    pub fn screen_lines(&self) -> Vec<String> {
+        let opts = FormatterOptions::new()
+            .with_format(Format::Plain)
+            .with_unwrap(false)
+            .with_trim(true);
+        let Ok(mut f) = Formatter::new(&self.term, opts) else {
+            return Vec::new();
+        };
+        let Ok(bytes) = f.format_alloc(None) else {
+            return Vec::new();
+        };
+        String::from_utf8_lossy(&bytes)
+            .split('\n')
+            .map(|l| l.trim_end_matches('\r').to_owned())
+            .collect()
+    }
+
+    // ----- snapshot --------------------------------------------------------
+
+    pub fn snapshot(&mut self) -> GridSnapshot {
+        let title = self.term.title().ok().map(str::to_owned);
+        let pwd = self
+            .term
+            .pwd()
+            .ok()
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned);
+        let app_cursor = self.term.mode(Mode::DECCKM).unwrap_or(false);
+        let bracketed_paste = self.term.mode(Mode::BRACKETED_PASTE).unwrap_or(false);
+        let mouse_tracking = self.term.is_mouse_tracking().unwrap_or(false);
+        let alt_screen = matches!(self.term.active_screen(), Ok(Screen::Alternate));
+        let (viewport_top, total_rows) = self
+            .term
+            .scrollbar()
+            .map(|b| (b.offset as u32, b.total as u32))
+            .unwrap_or((0, 0));
+
+        let snap = self.render.update(&self.term).expect("render update");
+        let cols = snap.cols().unwrap_or(1);
+        let rows = snap.rows().unwrap_or(1);
+        let colors = snap.colors().expect("colors");
+        let default_fg = to_rgb(colors.foreground);
+        let default_bg = to_rgb(colors.background);
+
+        let cursor = if snap.cursor_visible().unwrap_or(false) {
+            snap.cursor_viewport().ok().flatten().map(|c| (c.x, c.y))
+        } else {
+            None
+        };
+        let cursor_shape = match snap.cursor_visual_style() {
+            Ok(CursorVisualStyle::Bar) => CursorShape::Bar,
+            Ok(CursorVisualStyle::Underline) => CursorShape::Underline,
+            Ok(CursorVisualStyle::BlockHollow) => CursorShape::HollowBlock,
+            _ => CursorShape::Block,
+        };
+
+        let mut cells = Vec::with_capacity(cols as usize * rows as usize);
+        let mut text = String::new();
+        let mut row_iter = self.rows_it.update(&snap).expect("rows");
+        while let Some(row) = row_iter.next() {
+            let selected = row.selection().ok().flatten().map(|s| (s.start_x, s.end_x));
+            let mut cell_iter = self.cells_it.update(row).expect("cells");
+            let mut x: u16 = 0;
+            while let Some(cell) = cell_iter.next() {
+                text.clear();
+                let _ = cell.graphemes_utf8(&mut text);
+                let style = cell.style().unwrap_or_default();
+                let wide = cell
+                    .raw_cell()
+                    .and_then(|c| c.wide())
+                    .unwrap_or(CellWide::Narrow);
+                let mut fg = cell.fg_color().ok().flatten().map_or(default_fg, to_rgb);
+                let mut bg = cell.bg_color().ok().flatten().map(to_rgb);
+                if style.inverse {
+                    let old_fg = fg;
+                    fg = bg.unwrap_or(default_bg);
+                    bg = Some(old_fg);
+                }
+                if style.invisible {
+                    text.clear();
+                }
+                cells.push(Cell {
+                    text: text.clone(),
+                    fg,
+                    bg,
+                    flags: CellFlags {
+                        bold: style.bold,
+                        italic: style.italic,
+                        underline: style.underline != Underline::None,
+                        strikethrough: style.strikethrough,
+                        dim: style.faint,
+                        wide: wide == CellWide::Wide,
+                        spacer: matches!(wide, CellWide::SpacerTail | CellWide::SpacerHead),
+                        selected: selected.is_some_and(|(s, e)| x >= s && x <= e),
+                    },
+                });
+                x += 1;
+            }
+            // Pad defensively so the grid is always rows * cols.
+            for _ in x..cols {
+                cells.push(Cell::blank(default_fg));
+            }
+            let _ = row.set_dirty(false);
+        }
+        cells.resize(cols as usize * rows as usize, Cell::blank(default_fg));
+
+        GridSnapshot {
+            cols,
+            rows,
+            cells,
+            cursor,
+            cursor_shape,
+            title,
+            pwd,
+            viewport_top,
+            total_rows,
+            app_cursor,
+            bracketed_paste,
+            mouse_tracking,
+            alt_screen,
+            fed_at: self.fed_at,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coral_theme::CORAL_DARK;
+
+    fn vt(cols: u16, rows: u16) -> Vt {
+        Vt::new(cols, rows, 1000, &CORAL_DARK.terminal, Box::new(|_| {}))
+    }
+
+    #[test]
+    fn prints_text_and_colors() {
+        let mut t = vt(20, 4);
+        t.feed(b"hola \x1b[31mrojo\x1b[0m");
+        let s = t.snapshot();
+        assert_eq!(s.text().lines().next(), Some("hola rojo"));
+        let red = &s.row(0)[5];
+        assert_eq!(red.text, "r");
+        assert_eq!(red.fg, CORAL_DARK.terminal.ansi[1]);
+        assert_eq!(s.cursor, Some((9, 0)));
+    }
+
+    #[test]
+    fn scrollback_counts_and_scrolls() {
+        let mut t = vt(20, 4);
+        for i in 0..50 {
+            t.feed(format!("linea {i}\r\n").as_bytes());
+        }
+        let s = t.snapshot();
+        assert!(s.at_bottom());
+        assert_eq!(s.total_rows, 51);
+        t.scroll(-10);
+        let s = t.snapshot();
+        assert!(!s.at_bottom());
+        assert_eq!(s.viewport_top, 37);
+        t.scroll_to_row(0);
+        assert_eq!(t.snapshot().text().lines().next(), Some("linea 0"));
+        t.scroll_to_bottom();
+        assert!(t.snapshot().at_bottom());
+    }
+
+    #[test]
+    fn screen_lines_cover_scrollback_one_entry_per_row() {
+        let mut t = vt(10, 3);
+        // The second line wraps: it must stay two rows, not be joined.
+        t.feed(b"uno\r\n0123456789abc\r\ntres\r\ncuatro");
+        let lines = t.screen_lines();
+        assert_eq!(&lines[..5], &["uno", "0123456789", "abc", "tres", "cuatro"]);
+    }
+
+    #[test]
+    fn drag_selection_copies_text_across_rows() {
+        let mut t = vt(20, 4);
+        t.feed(b"primera linea\r\nsegunda linea");
+        t.select_start(ScreenPoint::new(0, 8), SelectUnit::Cell);
+        t.select_extend(ScreenPoint::new(1, 6));
+        assert_eq!(t.selection_text().as_deref(), Some("linea\nsegunda"));
+        let s = t.snapshot();
+        assert!(s.row(0)[8].flags.selected);
+        assert!(!s.row(0)[7].flags.selected);
+        t.clear_selection();
+        assert_eq!(t.selection_text(), None);
+    }
+
+    #[test]
+    fn plain_click_selects_nothing() {
+        let mut t = vt(20, 4);
+        t.feed(b"texto");
+        t.select_start(ScreenPoint::new(0, 2), SelectUnit::Cell);
+        assert_eq!(t.selection_text(), None);
+    }
+
+    #[test]
+    fn double_and_triple_click() {
+        let mut t = vt(40, 4);
+        t.feed(b"git switch feat/zoom-suave");
+        t.select_start(ScreenPoint::new(0, 5), SelectUnit::Word);
+        assert_eq!(t.selection_text().as_deref(), Some("switch"));
+        t.select_start(ScreenPoint::new(0, 1), SelectUnit::Line);
+        assert_eq!(
+            t.selection_text().as_deref(),
+            Some("git switch feat/zoom-suave")
+        );
+    }
+
+    #[test]
+    fn reports_modes() {
+        let mut t = vt(20, 4);
+        t.feed(b"\x1b[?2004h\x1b[?1h\x1b[?1049h");
+        let s = t.snapshot();
+        assert!(s.bracketed_paste);
+        assert!(s.app_cursor);
+        assert!(s.alt_screen);
+    }
+
+    #[test]
+    fn wide_characters_take_two_cells() {
+        let mut t = vt(10, 2);
+        t.feed("日本".as_bytes());
+        let s = t.snapshot();
+        assert!(s.row(0)[0].flags.wide);
+        assert!(s.row(0)[1].flags.spacer);
+        assert_eq!(s.cursor, Some((4, 0)));
+    }
+}

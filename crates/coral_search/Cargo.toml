@@ -1,0 +1,13 @@
+[package]
+name = "coral_search"
+description = "⌘F: find text in terminal rows, column-accurate for wide characters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+unicode-width.workspace = true
+
+[lints]
+workspace = true

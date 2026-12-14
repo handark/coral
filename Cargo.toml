@@ -10,11 +10,20 @@ publish = false
 
 [workspace.dependencies]
 coral_theme = { path = "crates/coral_theme" }
+coral_vt = { path = "crates/coral_vt" }
+coral_search = { path = "crates/coral_search" }
+coral_config = { path = "crates/coral_config" }
+coral_terminal = { path = "crates/coral_terminal" }
 spike_common = { path = "spikes/spike_common" }
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
 portable-pty = "0.9"
 futures = "0.3"
+unicode-width = "0.2"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+notify = "8"
+dirs = "6"
 libc = "0.2"
 libghostty-vt = { version = "0.2.2", default-features = false }
 alacritty_terminal = "0.26.0"

@@ -18,6 +18,10 @@ pub struct Rgb {
 }
 
 impl Rgb {
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+
     /// Builds a color from a `0xRRGGBB` literal.
     pub const fn hex(value: u32) -> Self {
         Self {

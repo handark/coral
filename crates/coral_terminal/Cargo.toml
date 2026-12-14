@@ -1,0 +1,15 @@
+[package]
+name = "coral_terminal"
+description = "One terminal session: PTY, VT thread, input encoding. No UI dependencies."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+coral_theme.workspace = true
+coral_vt.workspace = true
+portable-pty.workspace = true
+
+[lints]
+workspace = true
