@@ -11,7 +11,7 @@ use coral_config::Config;
 use coral_search::{SearchOptions, SearchState};
 use coral_terminal::procinfo::tildify;
 use coral_terminal::{ProcessInfo, Session, SessionOptions, paste};
-use coral_theme::{CORAL_DARK, Theme};
+use coral_theme::{CORAL_DARK, Rgb, Theme};
 use coral_vt::{BlockInfo, CursorShape, GridSnapshot, ScreenPoint, SelectUnit};
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
@@ -28,6 +28,8 @@ use crate::history_panel::HistoryPanel;
 use crate::input::{KeyMods, Route, route};
 use crate::paint::{self, Layout, Overlays, rgb, rgba};
 use crate::prompt::{EditorPaint, Effect, PromptEditor};
+
+mod assist;
 
 const THEME: &Theme = &CORAL_DARK;
 const UI_FONT: &str = ".SystemUIFont";
@@ -112,6 +114,7 @@ pub struct TerminalView {
     /// Last place the shell left its cursor at the prompt.
     editor_anchor: (u16, u16),
     history_panel: Option<HistoryPanel>,
+    assist: assist::Assist,
     _commands_task: Option<gpui::Task<()>>,
     _frames: gpui::Task<()>,
     _ticker: gpui::Task<()>,
@@ -210,6 +213,7 @@ impl TerminalView {
             editor_paint: None,
             editor_anchor: (0, 0),
             history_panel: None,
+            assist: assist::Assist::default(),
             _commands_task: None,
             _frames: frames,
             _ticker: ticker,
@@ -690,6 +694,9 @@ impl TerminalView {
             }
             return true;
         }
+        if self.assist_key(key, mods, cx) {
+            return true;
+        }
         let recent = crate::history::recent();
         let Some(effect) = self.editor.key(key, mods, &recent) else {
             return false;
@@ -975,6 +982,13 @@ impl TerminalView {
         self.sync_editor(cx);
         if let Some(t) = step.strip_prefix("type:") {
             self.insert_text(t, cx);
+        } else if step == "key:select-last" {
+            self.selected_block = self
+                .command_blocks()
+                .into_iter()
+                .rev()
+                .find(|b| b.end_row.is_some())
+                .map(|b| b.id);
         } else if let Some(k) = step.strip_prefix("key:") {
             let mut mods = KeyMods::default();
             let mut key = k;
@@ -1085,7 +1099,8 @@ impl TerminalView {
                 .hover(|s| s.bg(rgb(ui.bg_surface)).text_color(rgb(ui.text_primary)))
                 .child(label)
         };
-        let (b1, b2, b3) = (b.clone(), b.clone(), b.clone());
+        let (b1, b2, b3, b4) = (b.clone(), b.clone(), b.clone(), b.clone());
+        let failed = b.failed() && self.editing();
         Some(
             div()
                 .absolute()
@@ -1138,7 +1153,16 @@ impl TerminalView {
                         v.rerun_block(&b3);
                         cx.notify();
                     })),
-                ),
+                )
+                .when(failed, |d| {
+                    d.child(
+                        button("blk-explain", "✦ Explicar")
+                            .text_color(rgb(ui.accent_fg))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.explain_block(&b4, cx);
+                            })),
+                    )
+                }),
         )
     }
 
@@ -2074,6 +2098,7 @@ impl Render for TerminalView {
         self.refresh_process();
         self.record_history();
         self.sync_editor(cx);
+        self.assist_tick(cx);
         self.editor_paint = None;
         if self.editing()
             && let Some(snap) = self.snapshot.clone()
@@ -2223,6 +2248,9 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::previous_block))
             .on_action(cx.listener(Self::next_block))
             .on_action(cx.listener(Self::go_to_last_error))
+            .on_action(cx.listener(Self::explain_last_error))
+            .on_action(cx.listener(Self::show_project))
+            .on_action(cx.listener(Self::setup_ai_key))
             .on_action(cx.listener(Self::copy_block_output))
             .on_action(cx.listener(Self::copy_block_command))
             .on_action(cx.listener(Self::scroll_to_bottom))
@@ -2245,6 +2273,9 @@ impl Render for TerminalView {
                     .on_scroll(cx.listener(Self::on_scroll))
                     .child(grid)
                     .children(card)
+                    .children(self.next_hint_view())
+                    .children(self.project_card_view(cx))
+                    .children(self.assist_panel_view(cx))
                     .children(self.completion_menu(cx))
                     .children(self.history_view(cx))
                     .when_some(self.find.as_ref(), |d, f| d.child(self.find_bar(f, cx))),

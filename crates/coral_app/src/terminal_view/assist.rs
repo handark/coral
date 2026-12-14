@@ -1,0 +1,1108 @@
+//! The helping hand at the prompt: how to start the project you just
+//! entered, what you usually run next, `# pregunta` to Claude and «Explicar»
+//! on a failed command.
+//!
+//! Local guesses (project files, history) come first and cost nothing;
+//! Claude is only asked when you ask, and every request shows what was sent.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use coral_ai::{AiError, Receipt};
+use coral_project::Step;
+
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Assist {
+    /// The card over the prompt with the project's steps.
+    pub card: Option<Card>,
+    /// Steps of the project in the current folder, for the grey hint.
+    project: Option<(PathBuf, Vec<Step>, String)>,
+    /// Commands run in that folder this session.
+    ran: HashSet<String>,
+    /// Folders whose card was shown already this session.
+    seen: HashSet<PathBuf>,
+    pub panel: Option<Panel>,
+    /// Where the grey hint on an empty prompt comes from.
+    pub next_source: Option<&'static str>,
+    last_block: u64,
+    watched_dir: Option<PathBuf>,
+    detect_task: Option<gpui::Task<()>>,
+    ai_task: Option<gpui::Task<()>>,
+}
+
+pub(super) struct Card {
+    dir: PathBuf,
+    title: String,
+    /// «Lo deduje de …» or «Según Claude».
+    sources: Vec<String>,
+    steps: Vec<Step>,
+    extras: Vec<Step>,
+    /// A folder with a README we do not understand: offer Claude.
+    unknown: bool,
+    loading: bool,
+    error: Option<String>,
+    receipt: Option<Receipt>,
+}
+
+pub(super) enum Panel {
+    Thinking {
+        title: String,
+        detail: String,
+    },
+    Answer {
+        title: String,
+        body: String,
+        /// Put in the editor already; shown so the panel makes sense alone.
+        command: Option<String>,
+        footer: String,
+        local: bool,
+    },
+    /// No API key yet.
+    Setup,
+    Error {
+        title: String,
+        message: String,
+    },
+}
+
+/// Folder history says you know: no card for it.
+const FAMILIAR_RUNS: usize = 3;
+
+impl TerminalView {
+    fn ai_settings(&self) -> coral_ai::Settings {
+        let a = &self.config.ai;
+        coral_ai::Settings {
+            fast_model: a.fast_model.clone(),
+            smart_model: a.smart_model.clone(),
+            monthly_limit_usd: a.monthly_limit_usd,
+            excluded_dirs: a.excluded_dirs.clone(),
+        }
+    }
+
+    fn ai_context(&self) -> coral_ai::Context {
+        let recent: Vec<String> = self
+            .command_blocks()
+            .iter()
+            .rev()
+            .filter(|b| !b.command.trim().is_empty())
+            .take(8)
+            .map(|b| b.command.clone())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        coral_ai::Context {
+            cwd: tildify(&self.editor.cwd),
+            project: self.assist.project.as_ref().map(|p| p.2.clone()),
+            recent_commands: recent,
+        }
+    }
+
+    /// Called on every render: follows folder changes and finished
+    /// commands.
+    pub(super) fn assist_tick(&mut self, cx: &mut Context<Self>) {
+        if !self.editing() {
+            return;
+        }
+        if self.assist.watched_dir.as_deref() != Some(self.editor.cwd.as_path()) {
+            let dir = self.editor.cwd.clone();
+            self.assist.watched_dir = Some(dir.clone());
+            self.assist_dir_changed(dir, cx);
+        }
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        let Some(last) = snap
+            .blocks
+            .iter()
+            .rev()
+            .find(|b| b.end_row.is_some() && b.output_row.is_some())
+        else {
+            return;
+        };
+        if last.id <= self.assist.last_block {
+            return;
+        }
+        self.assist.last_block = last.id;
+        let cmd = last.command.trim().to_owned();
+        if cmd.is_empty() {
+            return;
+        }
+        self.assist.ran.insert(cmd.clone());
+        // Something ran: the card did its job.
+        if self
+            .assist
+            .card
+            .as_ref()
+            .is_some_and(|c| !c.loading && c.dir == self.editor.cwd)
+        {
+            self.assist.card = None;
+        }
+        if !matches!(self.assist.panel, Some(Panel::Thinking { .. })) {
+            self.assist.panel = None;
+        }
+        self.update_next(&cmd);
+    }
+
+    /// The grey hint on an empty prompt: history's habit first, then the
+    /// project's next setup step.
+    fn update_next(&mut self, last: &str) {
+        let recent = crate::history::recent();
+        let cwd = self.editor.cwd.to_string_lossy().into_owned();
+        if let Some(n) = coral_editor::predict::next_command(&recent, last, Some(&cwd)) {
+            self.editor.next = Some(n);
+            self.assist.next_source = Some("lo que sueles ejecutar después");
+            return;
+        }
+        self.editor.next = None;
+        self.assist.next_source = None;
+        if let Some((dir, steps, _)) = &self.assist.project
+            && *dir == self.editor.cwd
+            && let Some(s) = steps
+                .iter()
+                .find(|s| !self.assist.ran.contains(s.command.trim()) && s.command != last)
+        {
+            self.editor.next = Some(s.command.clone());
+            self.assist.next_source = Some("siguiente paso del proyecto");
+        }
+    }
+
+    fn assist_dir_changed(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        self.assist.card = None;
+        self.assist.project = None;
+        self.assist.ran.clear();
+        self.editor.next = None;
+        self.assist.next_source = None;
+        self.assist.detect_task = None;
+        if !self.config.ai.project_card {
+            return;
+        }
+        let familiar = {
+            let recent = crate::history::recent();
+            let d = dir.to_string_lossy();
+            recent
+                .iter()
+                .filter(|p| p.cwd.as_deref() == Some(d.as_ref()))
+                .take(FAMILIAR_RUNS)
+                .count()
+                >= FAMILIAR_RUNS
+        };
+        let show_card = !familiar && !self.assist.seen.contains(&dir);
+        let probe = dir.clone();
+        let task = cx.background_spawn(async move {
+            let project = coral_project::detect(&probe);
+            let unknown = project.is_none()
+                && probe.join(".git").exists()
+                && coral_project::unknown_with_readme(&probe).is_some();
+            (project, unknown)
+        });
+        self.assist.detect_task = Some(cx.spawn(async move |this, cx| {
+            let (project, unknown) = task.await;
+            let _ = this.update(cx, |v, cx| {
+                if v.editor.cwd != dir {
+                    return;
+                }
+                if let Some(p) = project {
+                    v.assist.project = Some((dir.clone(), p.steps.clone(), p.title.clone()));
+                    if show_card {
+                        v.assist.seen.insert(dir.clone());
+                        v.assist.card = Some(Card {
+                            dir: dir.clone(),
+                            title: p.title,
+                            sources: p.sources,
+                            steps: p.steps,
+                            extras: p.extras,
+                            unknown: false,
+                            loading: false,
+                            error: None,
+                            receipt: None,
+                        });
+                        let first = v.assist.project.as_ref().and_then(|p| p.1.first().cloned());
+                        if v.editor.next.is_none()
+                            && let Some(s) = first
+                        {
+                            v.editor.next = Some(s.command);
+                            v.assist.next_source = Some("primer paso del proyecto");
+                        }
+                    }
+                } else if unknown && show_card && v.config.ai.enabled {
+                    v.assist.seen.insert(dir.clone());
+                    v.assist.card = Some(Card {
+                        dir: dir.clone(),
+                        title: "No reconozco este proyecto".into(),
+                        sources: Vec::new(),
+                        steps: Vec::new(),
+                        extras: Vec::new(),
+                        unknown: true,
+                        loading: false,
+                        error: None,
+                        receipt: None,
+                    });
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Shows the card for this folder again (palette).
+    pub(super) fn show_project(
+        &mut self,
+        _: &act::ShowProject,
+        _w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.assist.seen.remove(&self.editor.cwd);
+        self.assist.watched_dir = None;
+        let dir = self.editor.cwd.clone();
+        self.assist.watched_dir = Some(dir.clone());
+        // Force the card even for familiar folders.
+        let probe = dir.clone();
+        let task = cx.background_spawn(async move {
+            let p = coral_project::detect(&probe);
+            let readme = coral_project::unknown_with_readme(&probe).is_some();
+            (p, readme)
+        });
+        self.assist.detect_task = Some(cx.spawn(async move |this, cx| {
+            let (project, readme) = task.await;
+            let _ = this.update(cx, |v, cx| {
+                v.assist.seen.insert(dir.clone());
+                v.assist.card = Some(match project {
+                    Some(p) => {
+                        v.assist.project = Some((dir.clone(), p.steps.clone(), p.title.clone()));
+                        Card {
+                            dir: dir.clone(),
+                            title: p.title,
+                            sources: p.sources,
+                            steps: p.steps,
+                            extras: p.extras,
+                            unknown: false,
+                            loading: false,
+                            error: None,
+                            receipt: None,
+                        }
+                    }
+                    None => Card {
+                        dir: dir.clone(),
+                        title: "No reconozco este proyecto".into(),
+                        sources: Vec::new(),
+                        steps: Vec::new(),
+                        extras: Vec::new(),
+                        unknown: true,
+                        loading: false,
+                        error: (!readme).then(|| {
+                            "No hay package.json, Cargo.toml, README ni nada que me diga qué es."
+                                .to_owned()
+                        }),
+                        receipt: None,
+                    },
+                });
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Esc closes what the assistant shows; Enter on `# …` asks.
+    /// Returns true when the key was used.
+    pub(super) fn assist_key(&mut self, key: &str, mods: KeyMods, cx: &mut Context<Self>) -> bool {
+        let plain = !mods.cmd && !mods.ctrl && !mods.alt && !mods.shift;
+        if key == "escape" && plain && self.editor.menu.is_none() {
+            if self.assist.panel.take().is_some() {
+                self.assist.ai_task = None;
+                cx.notify();
+                return true;
+            }
+            if self.editor.buf.is_empty() && self.assist.card.take().is_some() {
+                cx.notify();
+                return true;
+            }
+            return false;
+        }
+        if key == "enter" && plain && self.editor.menu.is_none() {
+            let text = self.editor.buf.text().trim().to_owned();
+            if text.starts_with('#') && text.len() > 1 && !text.contains('\n') {
+                self.ask(text, cx);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `# ve al repo de enviared` jumps with history; anything else goes to
+    /// Claude and comes back as a command in the editor.
+    fn ask(&mut self, text: String, cx: &mut Context<Self>) {
+        let question = text.trim_start_matches('#').trim().to_owned();
+        if let Some(keys) = coral_editor::predict::nav_keywords(&text) {
+            let recent = crate::history::recent();
+            if let Some(dir) = coral_editor::predict::jump_target(&keys, &recent) {
+                let cmd = coral_editor::predict::cd_command(&dir);
+                self.editor.buf.set_text(&cmd);
+                self.editor.menu = None;
+                self.assist.card = None;
+                self.assist.panel = Some(Panel::Answer {
+                    title: question,
+                    body: "La carpeta que más usas que coincide. Pulsa ↩ para ir.".into(),
+                    command: Some(cmd),
+                    footer: "Desde tu historial, sin IA".into(),
+                    local: true,
+                });
+                self.editor_touched();
+                cx.notify();
+                return;
+            }
+        }
+        let ctx = self.ai_context();
+        let settings = self.ai_settings();
+        self.start_ai(
+            question.clone(),
+            "Preguntando a Claude…".into(),
+            cx,
+            move || {
+                coral_ai::command_for(&settings, &ctx, &question).map(|a| {
+                    let footer = receipt_line(&a.receipt);
+                    let body = if a.command.is_empty() {
+                        a.explanation.clone()
+                    } else {
+                        format!(
+                            "{} Revisa el comando y pulsa ↩ para ejecutarlo.",
+                            a.explanation
+                        )
+                    };
+                    (body, a.command, footer)
+                })
+            },
+        );
+    }
+
+    /// Runs an AI request in the background with a «thinking» panel; the
+    /// command it returns lands in the editor.
+    fn start_ai(
+        &mut self,
+        title: String,
+        detail: String,
+        cx: &mut Context<Self>,
+        run: impl FnOnce() -> Result<(String, String, String), AiError> + Send + 'static,
+    ) {
+        if !self.config.ai.enabled {
+            self.assist.panel = Some(Panel::Error {
+                title,
+                message: "La IA está desactivada: pon `enabled = true` en [ai] de config.toml."
+                    .into(),
+            });
+            cx.notify();
+            return;
+        }
+        if coral_ai::is_excluded(&self.ai_settings(), &self.editor.cwd) {
+            self.assist.panel = Some(Panel::Error {
+                title,
+                message: AiError::Excluded.to_string(),
+            });
+            cx.notify();
+            return;
+        }
+        self.editor.reset();
+        self.assist.card = None;
+        self.assist.panel = Some(Panel::Thinking {
+            title: title.clone(),
+            detail,
+        });
+        let task = cx.background_spawn(async move { run() });
+        self.assist.ai_task = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |v, cx| {
+                v.assist.ai_task = None;
+                v.assist.panel = Some(match result {
+                    Ok((body, command, footer)) => {
+                        let command = (!command.is_empty()).then_some(command);
+                        if let Some(c) = &command
+                            && v.editor.buf.is_empty()
+                            && v.editing()
+                        {
+                            v.editor.buf.set_text(c);
+                        }
+                        Panel::Answer {
+                            title,
+                            body,
+                            command,
+                            footer,
+                            local: false,
+                        }
+                    }
+                    Err(AiError::NoKey) => {
+                        if v.editor.buf.is_empty() && v.editing() {
+                            v.editor.buf.set_text(&coral_ai::keychain_setup_command());
+                        }
+                        Panel::Setup
+                    }
+                    Err(e) => Panel::Error {
+                        title,
+                        message: e.to_string(),
+                    },
+                });
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// «Explicar» on a failed command.
+    pub(super) fn explain_block(&mut self, b: &BlockInfo, cx: &mut Context<Self>) {
+        let failure = coral_ai::Failure {
+            command: b.command.clone(),
+            exit: b.exit.unwrap_or(1),
+            output: self.block_output(b),
+        };
+        let ctx = self.ai_context();
+        let settings = self.ai_settings();
+        let title = format!("Por qué falló «{}»", one_line(&b.command, 60));
+        self.selected_block = None;
+        self.hovered_block = None;
+        self.start_ai(
+            title,
+            "Claude está leyendo la salida…".into(),
+            cx,
+            move || {
+                coral_ai::explain(&settings, &ctx, &failure).map(|e| {
+                    let footer = receipt_line(&e.receipt);
+                    let body = if e.fixed_command.is_empty() {
+                        e.explanation
+                    } else {
+                        format!(
+                            "{} El arreglo ya está en el editor: revísalo y pulsa ↩.",
+                            e.explanation
+                        )
+                    };
+                    (body, e.fixed_command, footer)
+                })
+            },
+        );
+    }
+
+    pub(super) fn explain_last_error(
+        &mut self,
+        _: &act::ExplainError,
+        _w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pull_snapshot();
+        let b = self.selected().filter(BlockInfo::failed).or_else(|| {
+            self.command_blocks()
+                .into_iter()
+                .rev()
+                .find(|b| b.failed() && b.end_row.is_some())
+        });
+        match b {
+            Some(b) => self.explain_block(&b, cx),
+            None => {
+                self.assist.panel = Some(Panel::Error {
+                    title: "Explicar error".into(),
+                    message: "No hay ningún comando fallido en esta pestaña.".into(),
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn setup_ai_key(
+        &mut self,
+        _: &act::SetupAiKey,
+        _w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing() {
+            self.editor
+                .buf
+                .set_text(&coral_ai::keychain_setup_command());
+            self.editor.menu = None;
+            self.editor_touched();
+        }
+        self.assist.panel = Some(Panel::Setup);
+        cx.notify();
+    }
+
+    /// The unknown-project card's «Preguntar a Claude».
+    fn ask_project(&mut self, cx: &mut Context<Self>) {
+        let Some(card) = self.assist.card.as_mut() else {
+            return;
+        };
+        if !self.config.ai.enabled {
+            card.error = Some("La IA está desactivada en config.toml.".into());
+            cx.notify();
+            return;
+        }
+        card.loading = true;
+        card.error = None;
+        let dir = card.dir.clone();
+        let ctx = self.ai_context();
+        let settings = self.ai_settings();
+        let excluded = coral_ai::is_excluded(&settings, &dir);
+        let probe = dir.clone();
+        let task = cx.background_spawn(async move {
+            if excluded {
+                return Err(AiError::Excluded);
+            }
+            let mut files: Vec<String> = std::fs::read_dir(&probe)
+                .map(|rd| {
+                    rd.filter_map(Result::ok)
+                        .filter_map(|e| e.file_name().into_string().ok())
+                        // Never even name env files.
+                        .filter(|n| !n.starts_with(".env"))
+                        .collect()
+                })
+                .unwrap_or_default();
+            files.sort();
+            files.truncate(80);
+            let readme = coral_project::unknown_with_readme(&probe)
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .unwrap_or_default();
+            coral_ai::project_steps(&settings, &ctx, &files, &readme)
+        });
+        self.assist.ai_task = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |v, cx| {
+                let Some(card) = v.assist.card.as_mut().filter(|c| c.dir == dir) else {
+                    return;
+                };
+                card.loading = false;
+                match result {
+                    Ok(g) => {
+                        card.title = g.title.clone();
+                        card.unknown = false;
+                        card.sources = vec!["el README".into(), "los archivos de la raíz".into()];
+                        card.steps = g
+                            .steps
+                            .iter()
+                            .map(|(c, n)| Step {
+                                command: c.clone(),
+                                note: n.clone(),
+                            })
+                            .collect();
+                        card.receipt = Some(g.receipt);
+                        v.assist.project = Some((dir.clone(), card.steps.clone(), g.title));
+                        if v.editor.buf.is_empty()
+                            && let Some(s) = card.steps.first()
+                        {
+                            v.editor.next = Some(s.command.clone());
+                            v.assist.next_source = Some("primer paso según Claude");
+                        }
+                    }
+                    Err(AiError::NoKey) => {
+                        v.assist.card = None;
+                        v.assist.panel = Some(Panel::Setup);
+                        if v.editor.buf.is_empty() && v.editing() {
+                            v.editor.buf.set_text(&coral_ai::keychain_setup_command());
+                        }
+                    }
+                    Err(e) => card.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// A step clicked on the card goes to the editor, ready to run.
+    fn use_step(&mut self, command: String, cx: &mut Context<Self>) {
+        if !self.editing() {
+            return;
+        }
+        self.editor.buf.set_text(&command);
+        self.editor.menu = None;
+        self.editor_touched();
+        cx.notify();
+    }
+
+    // ---- views ----------------------------------------------------------
+
+    /// Top or bottom anchor for a box over the prompt: above it when there
+    /// is room, else below.
+    fn over_prompt(&self, d: gpui::Div, room: f32) -> gpui::Div {
+        let l = *self.layout.borrow();
+        let (_, y) = self.cell_pos(0, self.editor_anchor.1);
+        if y > px(room) {
+            d.bottom(l.bounds.size.height - y + px(8.0))
+        } else {
+            d.top(y + l.cell_h + px(8.0))
+        }
+    }
+
+    fn assist_hidden(&self) -> bool {
+        !self.editing()
+            || self.find.is_some()
+            || self.history_panel.is_some()
+            || self.editor.menu.is_some()
+    }
+
+    pub(super) fn project_card_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let card = self.assist.card.as_ref()?;
+        if self.assist_hidden() || self.assist.panel.is_some() || card.dir != self.editor.cwd {
+            return None;
+        }
+        let ui = THEME.ui;
+        let r = THEME.radii;
+        let mono = self.config.font.family.clone();
+        let mut body = div().flex().flex_col().gap(px(6.0));
+        let intro = if card.unknown {
+            "Hay un README pero ningún archivo que conozca. Claude puede leerlo y decirte cómo arrancarlo."
+                .to_owned()
+        } else if card.receipt.is_some() {
+            "Según Claude, que leyó el README y los nombres de archivo. Para arrancarlo:".to_owned()
+        } else {
+            format!(
+                "Lo deduje de {}. Para arrancarlo:",
+                coral_project::join_es(
+                    &card
+                        .sources
+                        .iter()
+                        .take(4)
+                        .map(|s| s.to_string())
+                        .collect::<Vec<_>>()
+                )
+            )
+        };
+        for (i, s) in card.steps.iter().enumerate() {
+            let cmd = s.command.clone();
+            let ran = self.assist.ran.contains(s.command.trim());
+            body = body.child(
+                div()
+                    .id(("proj-step", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(r.control))
+                    .bg(rgb(ui.bg_base))
+                    .border_1()
+                    .border_color(rgb(ui.track))
+                    .cursor_pointer()
+                    .hover(|d| d.border_color(rgba(ui.accent, 0.6)))
+                    .child(
+                        div()
+                            .w(px(16.0))
+                            .flex_none()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(if ran { ui.success } else { ui.text_muted }))
+                            .child(if ran {
+                                "✓".to_owned()
+                            } else {
+                                (i + 1).to_string()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_family(mono.clone())
+                            .text_size(px(13.0))
+                            .text_color(rgb(ui.text_primary))
+                            .child(s.command.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.0))
+                            .text_color(rgb(ui.text_muted))
+                            .child(s.note.clone()),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| v.use_step(cmd.clone(), cx))),
+            );
+        }
+        let mut extras = div().flex().flex_wrap().items_center().gap(px(6.0));
+        if !card.extras.is_empty() {
+            extras = extras.child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(ui.text_muted))
+                    .child("También:"),
+            );
+            for (i, s) in card.extras.iter().enumerate().take(5) {
+                let cmd = s.command.clone();
+                extras = extras.child(
+                    div()
+                        .id(("proj-extra", i))
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded(px(r.icon))
+                        .border_1()
+                        .border_color(rgb(ui.track))
+                        .font_family(mono.clone())
+                        .text_size(px(12.0))
+                        .text_color(rgb(ui.text_body))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(ui.bg_raised)).text_color(rgb(ui.text_primary)))
+                        .child(s.command.clone())
+                        .on_click(cx.listener(move |v, _, _, cx| v.use_step(cmd.clone(), cx))),
+                );
+            }
+        }
+        let mut actions = div().flex().items_center().gap(px(8.0)).mt(px(4.0));
+        if card.unknown {
+            actions = actions.child(
+                button_primary(
+                    "proj-ask",
+                    if card.loading {
+                        "Leyendo el README…"
+                    } else {
+                        "Preguntar a Claude"
+                    },
+                )
+                .when(!card.loading, |d| {
+                    d.on_click(cx.listener(|v, _, _, cx| v.ask_project(cx)))
+                }),
+            );
+        }
+        let why = match (&card.receipt, card.unknown) {
+            (Some(rc), _) => receipt_line(rc),
+            (None, true) => {
+                "Enviaría los nombres de archivo y el inicio del README, sin secretos".into()
+            }
+            (None, false) => "Pulsa un paso para llevarlo al editor · esc cerrar".into(),
+        };
+        actions = actions.child(div().flex_1()).child(
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(ui.text_muted))
+                .child(why),
+        );
+        let error = card.error.clone().map(|e| {
+            div()
+                .text_size(px(12.5))
+                .text_color(rgb(ui.danger))
+                .child(e)
+        });
+        let card_box = div()
+            .absolute()
+            .left(px(16.0))
+            .w(px(620.0))
+            .max_w(self.layout.borrow().bounds.size.width - px(32.0))
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .p(px(16.0))
+            .rounded(px(r.card))
+            .bg(rgba(ui.bg_surface, 0.98))
+            .border_1()
+            .border_color(rgba(ui.accent, 0.55))
+            .shadow_lg()
+            .font_family(UI_FONT)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(ui.text_primary))
+                            .child(card.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(rgb(ui.text_muted))
+                            .child(intro),
+                    ),
+            )
+            .when(!card.steps.is_empty(), |d| d.child(body))
+            .when(!card.extras.is_empty(), |d| d.child(extras))
+            .children(error)
+            .child(actions);
+        Some(self.over_prompt(card_box, 260.0))
+    }
+
+    pub(super) fn assist_panel_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let panel = self.assist.panel.as_ref()?;
+        if !self.editing() || self.find.is_some() || self.history_panel.is_some() {
+            return None;
+        }
+        let ui = THEME.ui;
+        let r = THEME.radii;
+        let mono = self.config.font.family.clone();
+        let (mark, mark_color, title, body, command, footer): (
+            &str,
+            Rgb,
+            String,
+            String,
+            Option<String>,
+            String,
+        ) = match panel {
+            Panel::Thinking { title, detail } => (
+                "…",
+                ui.accent,
+                title.clone(),
+                detail.clone(),
+                None,
+                "esc cancelar".into(),
+            ),
+            Panel::Answer {
+                title,
+                body,
+                command,
+                footer,
+                local,
+            } => (
+                if *local { "↳" } else { "✦" },
+                if *local { ui.focus } else { ui.accent },
+                title.clone(),
+                body.clone(),
+                command.clone(),
+                format!("{footer} · esc cerrar"),
+            ),
+            Panel::Setup => (
+                "✦",
+                ui.warning,
+                "Conecta Claude".into(),
+                "Para usar la IA guarda tu API key en el llavero de macOS. El comando ya está en el \
+                 editor: pulsa ↩ y pega la clave cuando la pida (no se mostrará). Después vuelve \
+                 a intentarlo. También sirve la variable ANTHROPIC_API_KEY."
+                    .into(),
+                None,
+                "La clave se crea en console.anthropic.com · esc cerrar".into(),
+            ),
+            Panel::Error { title, message } => (
+                "!",
+                ui.danger,
+                title.clone(),
+                message.clone(),
+                None,
+                "esc cerrar".into(),
+            ),
+        };
+        let copy = command.clone();
+        let panel_box = div()
+            .absolute()
+            .left(px(16.0))
+            .w(px(640.0))
+            .max_w(self.layout.borrow().bounds.size.width - px(32.0))
+            .occlude()
+            .flex()
+            .flex_col()
+            .rounded(px(r.card))
+            .bg(rgba(ui.bg_surface, 0.98))
+            .border_1()
+            .border_color(rgba(mark_color, 0.55))
+            .shadow_lg()
+            .font_family(UI_FONT)
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.0))
+                    .p(px(14.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(22.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(rgba(mark_color, 0.16))
+                            .text_color(rgb(mark_color))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::BOLD)
+                            .child(mark),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(ui.text_primary))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .line_height(px(19.0))
+                                    .text_color(rgb(ui.text_body))
+                                    .child(body),
+                            )
+                            .when_some(command, |d, c| {
+                                d.child(
+                                    div()
+                                        .mt(px(4.0))
+                                        .px(px(10.0))
+                                        .py(px(6.0))
+                                        .rounded(px(r.control))
+                                        .bg(rgb(ui.bg_base))
+                                        .border_1()
+                                        .border_color(rgb(ui.track))
+                                        .font_family(mono)
+                                        .text_size(px(13.0))
+                                        .text_color(rgb(ui.text_primary))
+                                        .child(c),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .h(px(30.0))
+                    .px(px(14.0))
+                    .border_t_1()
+                    .border_color(rgb(ui.track))
+                    .text_size(px(11.0))
+                    .text_color(rgb(ui.text_muted))
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(footer))
+                    .when_some(copy, |d, c| {
+                        d.child(
+                            div()
+                                .id("assist-copy")
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(r.icon))
+                                .text_color(rgb(ui.text_body))
+                                .hover(|s| s.bg(rgb(ui.bg_raised)).text_color(rgb(ui.text_primary)))
+                                .child("Copiar")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(c.clone()));
+                                })),
+                        )
+                    }),
+            );
+        Some(self.over_prompt(panel_box, 200.0))
+    }
+
+    /// «→ aceptar · siguiente paso del proyecto» next to an empty prompt
+    /// that shows a grey hint.
+    pub(super) fn next_hint_view(&self) -> Option<gpui::Div> {
+        let source = self.assist.next_source?;
+        if self.assist_hidden() || !self.editor.buf.is_empty() || self.editor.next.is_none() {
+            return None;
+        }
+        let ui = THEME.ui;
+        let (_, y) = self.cell_pos(0, self.editor_anchor.1);
+        let l = *self.layout.borrow();
+        Some(
+            div()
+                .absolute()
+                .top(y)
+                .h(l.cell_h)
+                .right(px(18.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .font_family(UI_FONT)
+                .text_size(px(11.5))
+                .text_color(rgb(ui.text_muted))
+                .child(
+                    div()
+                        .px(px(5.0))
+                        .rounded(px(THEME.radii.icon))
+                        .border_1()
+                        .border_color(rgb(ui.track))
+                        .text_color(rgb(ui.text_body))
+                        .child("→"),
+                )
+                .child(format!("aceptar · {source}")),
+        )
+    }
+}
+
+fn button_primary(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+    let ui = THEME.ui;
+    div()
+        .id(id)
+        .px(px(12.0))
+        .py(px(5.0))
+        .rounded(px(THEME.radii.control))
+        .bg(rgb(ui.accent))
+        .text_color(rgb(ui.on_accent))
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .hover(|d| d.opacity(0.9))
+        .child(label)
+}
+
+/// «Claude Haiku · enviado: tu petición, la carpeta · 1 secreto oculto ·
+/// 0,001 $ (este mes 0,12 $)».
+fn receipt_line(r: &Receipt) -> String {
+    let model = model_name(&r.model);
+    let mut s = format!("{model} · enviado: {}", coral_project::join_es(&r.sent));
+    match r.hidden {
+        0 => {}
+        1 => s.push_str(" · 1 secreto oculto"),
+        n => s.push_str(&format!(" · {n} secretos ocultos")),
+    }
+    s.push_str(&format!(
+        " · {} (este mes {})",
+        coral_ai::usd(r.cost_usd),
+        coral_ai::usd(r.month_usd)
+    ));
+    s
+}
+
+/// `claude-haiku-5-5` → «Claude Haiku 5.5».
+fn model_name(id: &str) -> String {
+    let rest = id.strip_prefix("claude-").unwrap_or(id);
+    let mut parts = rest.split('-');
+    let family = parts.next().unwrap_or("");
+    let version: Vec<&str> = parts
+        .take_while(|p| p.len() <= 2 && p.chars().all(|c| c.is_ascii_digit()))
+        .collect();
+    let mut f = family.chars();
+    let family = f
+        .next()
+        .map(|c| c.to_uppercase().collect::<String>() + f.as_str())
+        .unwrap_or_default();
+    if version.is_empty() {
+        format!("Claude {family}")
+    } else {
+        format!("Claude {family} {}", version.join("."))
+    }
+}
+
+fn one_line(s: &str, max: usize) -> String {
+    let first = s.lines().next().unwrap_or("");
+    if first.chars().count() > max {
+        format!("{}…", first.chars().take(max - 1).collect::<String>())
+    } else {
+        first.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_names_read_well() {
+        assert_eq!(model_name("claude-haiku-5-5"), "Claude Haiku 5.5");
+        assert_eq!(model_name("claude-sonnet-5-5"), "Claude Sonnet 5.5");
+        assert_eq!(model_name("claude-opus-4-8"), "Claude Opus 4.8");
+    }
+
+    #[test]
+    fn receipts_say_what_was_sent() {
+        let r = Receipt {
+            model: "claude-haiku-5-5".into(),
+            cost_usd: 0.0004,
+            month_usd: 0.12,
+            hidden: 2,
+            sent: vec!["tu petición".into(), "la carpeta".into()],
+        };
+        assert_eq!(
+            receipt_line(&r),
+            "Claude Haiku 5.5 · enviado: tu petición y la carpeta · 2 secretos ocultos · 0,000 $ (este mes 0,12 $)"
+        );
+    }
+}

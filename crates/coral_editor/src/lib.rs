@@ -8,6 +8,7 @@ pub mod buffer;
 pub mod complete;
 pub mod fuzzy;
 pub mod lex;
+pub mod predict;
 pub mod suggest;
 pub mod zsh_history;
 

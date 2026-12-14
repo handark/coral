@@ -64,6 +64,9 @@ fn commands() -> Vec<Command> {
         cmd!("Comando siguiente", "⌘↓", act::NextBlock),
         cmd!("Ir al último error", "⌘⇧E", act::GoToLastError),
         cmd!("Copiar salida del comando", "⌘⇧C", act::CopyBlockOutput),
+        cmd!("Explicar el último error con IA", "⌘⌥E", act::ExplainError),
+        cmd!("Cómo arranco este proyecto", "", act::ShowProject),
+        cmd!("Conectar Claude (API key)", "", act::SetupAiKey),
         cmd!("Copiar el comando", "⌘⌥C", act::CopyBlockCommand),
         cmd!("Aumentar texto", "⌘+", act::IncreaseFontSize),
         cmd!("Reducir texto", "⌘-", act::DecreaseFontSize),
@@ -243,17 +246,19 @@ impl Render for Palette {
                     .when(on, |d| d.bg(rgb(ui.accent_bg)))
                     .when(!on, |d| d.hover(|s| s.bg(rgba(ui.bg_surface, 0.8))))
                     .child(c.name)
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(px(6.0))
-                            .rounded(px(r.icon))
-                            .bg(rgb(ui.bg_surface))
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(ui.text_muted))
-                            .child(c.keys),
-                    )
+                    .when(!c.keys.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px(px(6.0))
+                                .rounded(px(r.icon))
+                                .bg(rgb(ui.bg_surface))
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(ui.text_muted))
+                                .child(c.keys),
+                        )
+                    })
                     .on_click(cx.listener(move |p, _, _, cx| p.run(i, cx))),
             );
         }
@@ -340,9 +345,13 @@ mod tests {
     }
 
     #[test]
-    fn every_command_has_keys() {
-        for c in commands() {
-            assert!(!c.keys.is_empty(), "{}", c.name);
-        }
+    fn commands_have_unique_names_and_most_have_keys() {
+        let list = commands();
+        let mut names: Vec<_> = list.iter().map(|c| c.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), list.len());
+        let without = list.iter().filter(|c| c.keys.is_empty()).count();
+        assert!(without <= 2, "{without} comandos sin atajo");
     }
 }

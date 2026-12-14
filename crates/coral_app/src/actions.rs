@@ -61,6 +61,9 @@ actions!(
         GoToLastError,
         CopyBlockOutput,
         CopyBlockCommand,
+        ExplainError,
+        ShowProject,
+        SetupAiKey,
     ]
 );
 
@@ -83,6 +86,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-home", ScrollToTop, t),
         KeyBinding::new("cmd-down", NextBlock, t),
         KeyBinding::new("shift-cmd-e", GoToLastError, t),
+        KeyBinding::new("alt-cmd-e", ExplainError, t),
         KeyBinding::new("shift-cmd-c", CopyBlockOutput, t),
         KeyBinding::new("alt-cmd-c", CopyBlockCommand, t),
         KeyBinding::new("cmd-end", ScrollToBottom, t),
@@ -173,6 +177,10 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Comando anterior", PreviousBlock),
             MenuItem::action("Comando siguiente", NextBlock),
             MenuItem::action("Ir al último error", GoToLastError),
+            MenuItem::separator(),
+            MenuItem::action("Explicar el último error con IA", ExplainError),
+            MenuItem::action("Cómo arranco este proyecto", ShowProject),
+            MenuItem::action("Conectar Claude (API key)", SetupAiKey),
             MenuItem::separator(),
             MenuItem::action("Mostrar u ocultar pestañas", ToggleSidebar),
             MenuItem::action("Ampliar panel", ToggleZoomPane),

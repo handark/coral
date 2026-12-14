@@ -14,6 +14,8 @@ coral_vt = { path = "crates/coral_vt" }
 coral_search = { path = "crates/coral_search" }
 coral_history = { path = "crates/coral_history" }
 coral_editor = { path = "crates/coral_editor" }
+coral_project = { path = "crates/coral_project" }
+coral_ai = { path = "crates/coral_ai" }
 rusqlite = { version = "0.37", features = ["bundled"] }
 coral_config = { path = "crates/coral_config" }
 coral_terminal = { path = "crates/coral_terminal" }

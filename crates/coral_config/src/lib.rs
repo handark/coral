@@ -19,6 +19,7 @@ pub struct Config {
     pub cursor: CursorConfig,
     pub terminal: TerminalConfig,
     pub theme: ThemeConfig,
+    pub ai: AiConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -83,6 +84,25 @@ pub struct TerminalConfig {
     pub editor: bool,
 }
 
+/// Claude in the terminal. Nothing is sent until you save an API key.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiConfig {
+    /// Off turns every AI feature off; the local ones (project card,
+    /// next command from history) stay.
+    pub enabled: bool,
+    /// Quick answers: `# pregunta` and unknown projects.
+    pub fast_model: String,
+    /// Error explanations.
+    pub smart_model: String,
+    /// No more requests this month once spent, in dollars.
+    pub monthly_limit_usd: f64,
+    /// Folders never sent to the AI (`~/work/cliente`).
+    pub excluded_dirs: Vec<String>,
+    /// Show how to start a project when entering a new one.
+    pub project_card: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ThemeConfig {
@@ -129,6 +149,19 @@ impl Default for TerminalConfig {
             option_as_meta: false,
             shell_integration: true,
             editor: true,
+        }
+    }
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            fast_model: "claude-haiku-5-5".into(),
+            smart_model: "claude-sonnet-5-5".into(),
+            monthly_limit_usd: 5.0,
+            excluded_dirs: Vec::new(),
+            project_card: true,
         }
     }
 }

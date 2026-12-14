@@ -48,6 +48,8 @@ pub struct PromptEditor {
     pub commands: Arc<CommandSet>,
     pub commands_generation: u64,
     pub cwd: PathBuf,
+    /// Shown in grey while nothing is typed: what to run next.
+    pub next: Option<String>,
 }
 
 /// One cell of the editor, in viewport coordinates.
@@ -107,6 +109,7 @@ impl PromptEditor {
             commands: Arc::new(CommandSet::default()),
             commands_generation: 0,
             cwd,
+            next: None,
         }
     }
 
@@ -138,6 +141,9 @@ impl PromptEditor {
             return None;
         }
         let typed = self.buf.text();
+        if typed.is_empty() {
+            return self.next.clone();
+        }
         suggest::suggest(typed, &self.cwd, recent).map(|s| s[typed.len()..].to_owned())
     }
 
