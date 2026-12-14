@@ -3,7 +3,7 @@
 
 use coral_search::Match;
 use coral_theme::{Rgb, Theme};
-use coral_vt::{CursorShape, GridSnapshot};
+use coral_vt::{BlockInfo, CursorShape, GridSnapshot};
 use gpui::{
     App, Bounds, Font, FontStyle, FontWeight, Hsla, Pixels, Point, Rgba, TextAlign, TextRun,
     Window, fill, point, px, size,
@@ -110,6 +110,10 @@ pub struct Overlays<'a> {
     pub preedit: Option<&'a str>,
     pub show_scrollbar: bool,
     pub scrollbar_hot: bool,
+    /// Block picked with ⌘↑/⌘↓ or a click on its bar.
+    pub selected_block: Option<u64>,
+    /// Block under the mouse.
+    pub hovered_block: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -130,6 +134,7 @@ pub fn paint_grid(
     window: &mut Window,
     cx: &mut App,
 ) {
+    paint_blocks(snap, layout, theme, ov, window);
     let term = theme.terminal;
     let ui = theme.ui;
     let (cell_w, cell_h) = (layout.cell_w, layout.cell_h);
@@ -395,12 +400,27 @@ fn paint_scrollbar(
     let alpha = if ov.scrollbar_hot { 0.6 } else { 0.35 };
     window.paint_quad(fill(sb.thumb, rgba(ui.text_muted, alpha)).corner_radii(px(3.0)));
 
+    let total = snap.total_rows.max(1) as f32;
+    let track_h: f32 = sb.track.size.height.into();
+    // Failed commands as red marks on the left edge of the track.
+    for b in snap.blocks.iter().filter(|b| b.failed()) {
+        let y = (b.prompt_row as f32 / total * track_h).min(track_h - 4.0);
+        window.paint_quad(
+            fill(
+                Bounds::new(
+                    point(sb.track.left() - px(4.0), sb.track.top() + px(y)),
+                    size(px(3.0), px(4.0)),
+                ),
+                rgb(ui.danger),
+            )
+            .corner_radii(px(1.0)),
+        );
+    }
+
     // Search hits as ticks along the track, so you can see where they are.
     if ov.matches.is_empty() {
         return;
     }
-    let total = snap.total_rows.max(1) as f32;
-    let track_h: f32 = sb.track.size.height.into();
     let mut last_y = f32::NEG_INFINITY;
     let mut tick = |row: u32, color: Rgba, window: &mut Window, force: bool| {
         let y = (row as f32 / total * track_h).min(track_h - 3.0);
@@ -425,4 +445,120 @@ fn paint_scrollbar(
     if let Some(cur) = ov.current {
         tick(cur.row, rgb(ui.accent), window, true);
     }
+}
+
+/// Rows a block covers (screen rows, end exclusive). A running block runs to
+/// the cursor; a prompt still being typed has no output and is skipped.
+pub fn block_span(b: &BlockInfo, snap: &GridSnapshot) -> Option<(u32, u32)> {
+    b.output_row?;
+    let end = match b.end_row {
+        Some(e) => e,
+        None => snap
+            .cursor
+            .map_or(snap.total_rows, |(_, y)| snap.screen_row(y) + 1),
+    };
+    Some((b.prompt_row, end.max(b.prompt_row + 1)))
+}
+
+pub fn block_color(b: &BlockInfo, theme: &Theme) -> Rgb {
+    let ui = theme.ui;
+    if b.running() {
+        ui.accent
+    } else if b.failed() {
+        ui.danger
+    } else {
+        ui.success
+    }
+}
+
+/// The status bar left of each command, a wash on failed output, a line
+/// between commands and an outline on the selected one.
+fn paint_blocks(
+    snap: &GridSnapshot,
+    layout: &Layout,
+    theme: &Theme,
+    ov: &Overlays,
+    window: &mut Window,
+) {
+    if snap.alt_screen || snap.blocks.is_empty() {
+        return;
+    }
+    let ui = theme.ui;
+    let top = snap.viewport_top;
+    let bottom = top + u32::from(snap.rows);
+    let cell_h = layout.cell_h;
+    let width = layout.cell_w * f32::from(snap.cols);
+    let y_of = |row: u32| layout.origin.y + cell_h * (row.saturating_sub(top) as f32);
+
+    for (i, b) in snap.blocks.iter().enumerate() {
+        let Some((start, end)) = block_span(b, snap) else {
+            // A fresh prompt still gets the line above it.
+            if i > 0 && b.prompt_row > top && b.prompt_row < bottom {
+                paint_separator(layout, y_of(b.prompt_row), width, theme, window);
+            }
+            continue;
+        };
+        if end <= top || start >= bottom {
+            continue;
+        }
+        let (vs, ve) = (start.max(top), end.min(bottom));
+        let y0 = y_of(vs);
+        let y1 = y_of(ve);
+        let color = block_color(b, theme);
+        let selected = ov.selected_block == Some(b.id);
+        let hovered = ov.hovered_block == Some(b.id);
+
+        if i > 0 && start >= top {
+            paint_separator(layout, y_of(start), width, theme, window);
+        }
+        if b.failed()
+            && let Some(o) = b.output_row
+        {
+            let os = o.max(top);
+            if os < ve {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(layout.origin.x - px(4.0), y_of(os)),
+                        size(width + px(8.0), y1 - y_of(os)),
+                    ),
+                    rgba(ui.danger, 0.06),
+                ));
+            }
+        }
+        // The bar sits in the left padding, inset from the row edges.
+        let bar_w = if selected || hovered {
+            px(4.0)
+        } else {
+            px(3.0)
+        };
+        let alpha = if selected || hovered { 1.0 } else { 0.7 };
+        window.paint_quad(
+            fill(
+                Bounds::new(
+                    point(layout.origin.x - px(9.0), y0 + px(2.0)),
+                    size(bar_w, (y1 - y0 - px(4.0)).max(px(4.0))),
+                ),
+                rgba(color, alpha),
+            )
+            .corner_radii(px(2.0)),
+        );
+        if selected {
+            let b = Bounds::new(
+                point(layout.origin.x - px(4.0), y0),
+                size(width + px(8.0), y1 - y0),
+            );
+            window.paint_quad(fill(b, rgba(ui.accent, 0.06)).corner_radii(px(4.0)));
+            window.paint_quad(
+                gpui::outline(b, rgba(ui.accent, 0.55), gpui::BorderStyle::Solid)
+                    .corner_radii(px(4.0)),
+            );
+        }
+    }
+}
+
+fn paint_separator(layout: &Layout, y: Pixels, width: Pixels, theme: &Theme, window: &mut Window) {
+    window.paint_quad(fill(
+        Bounds::new(point(layout.origin.x, y), size(width, px(1.0))),
+        rgba(theme.ui.border_subtle, 0.9),
+    ));
 }

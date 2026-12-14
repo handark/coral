@@ -8,6 +8,7 @@ pub mod keys;
 pub mod paste;
 pub mod procinfo;
 mod session;
+pub mod shell_integration;
 
 pub use procinfo::ProcessInfo;
 pub use session::{Session, SessionOptions};

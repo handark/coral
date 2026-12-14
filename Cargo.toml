@@ -12,6 +12,8 @@ publish = false
 coral_theme = { path = "crates/coral_theme" }
 coral_vt = { path = "crates/coral_vt" }
 coral_search = { path = "crates/coral_search" }
+coral_history = { path = "crates/coral_history" }
+rusqlite = { version = "0.37", features = ["bundled"] }
 coral_config = { path = "crates/coral_config" }
 coral_terminal = { path = "crates/coral_terminal" }
 spike_common = { path = "spikes/spike_common" }

@@ -11,6 +11,7 @@ coral_theme.workspace = true
 coral_vt.workspace = true
 portable-pty.workspace = true
 libc.workspace = true
+dirs.workspace = true
 
 [lints]
 workspace = true

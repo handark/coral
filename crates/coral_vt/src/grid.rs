@@ -91,6 +91,8 @@ pub struct GridSnapshot {
     pub alt_screen: bool,
     /// When the newest byte included in this snapshot was fed.
     pub fed_at: Instant,
+    /// Command blocks from shell integration, oldest first, screen rows.
+    pub blocks: std::sync::Arc<Vec<crate::BlockInfo>>,
 }
 
 impl GridSnapshot {

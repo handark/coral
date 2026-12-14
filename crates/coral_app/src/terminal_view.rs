@@ -12,7 +12,7 @@ use coral_search::{SearchOptions, SearchState};
 use coral_terminal::procinfo::tildify;
 use coral_terminal::{ProcessInfo, Session, SessionOptions, paste};
 use coral_theme::{CORAL_DARK, Theme};
-use coral_vt::{CursorShape, GridSnapshot, ScreenPoint, SelectUnit};
+use coral_vt::{BlockInfo, CursorShape, GridSnapshot, ScreenPoint, SelectUnit};
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui::{
@@ -21,6 +21,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent, SharedString, UTF16Selection, Window,
     canvas, div, prelude::*, px,
 };
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::actions as act;
 use crate::input::{KeyMods, Route, route};
@@ -49,6 +50,8 @@ struct FindState {
     lines: Vec<String>,
     /// Snapshot the lines were taken from, to know when to refresh them.
     lines_fed_at: Option<Instant>,
+    /// Only search these screen rows (one command's block), if set.
+    scope: Option<(u32, u32, String)>,
 }
 
 /// What the sidebar and status bar show for this terminal.
@@ -64,6 +67,17 @@ pub struct TabInfo {
     pub branch: Option<SharedString>,
     /// How long the foreground program has been running.
     pub running_for: Option<Duration>,
+    /// Exit code of the last command that finished (shell integration).
+    pub last_exit: Option<i32>,
+    /// The block picked with ⌘↑/⌘↓, for the status bar.
+    pub selected_block: Option<BlockSummary>,
+}
+
+#[derive(Clone, Debug)]
+pub struct BlockSummary {
+    pub command: SharedString,
+    pub exit: Option<i32>,
+    pub duration: Option<Duration>,
 }
 
 pub struct TerminalView {
@@ -86,6 +100,10 @@ pub struct TerminalView {
     running_since: Option<Instant>,
     dim: bool,
     exited: bool,
+    selected_block: Option<u64>,
+    hovered_block: Option<u64>,
+    /// Newest finished block already written to history.
+    recorded_block: u64,
     _frames: gpui::Task<()>,
     _ticker: gpui::Task<()>,
 }
@@ -113,6 +131,12 @@ impl TerminalView {
         opts.scrollback = config.terminal.scrollback;
         if let Some(cwd) = cwd.filter(|p| p.is_dir()) {
             opts.cwd = Some(cwd);
+        }
+        if config.terminal.shell_integration {
+            let dir = coral_terminal::shell_integration::default_dir();
+            if let Err(e) = coral_terminal::shell_integration::apply(&mut opts, &dir) {
+                eprintln!("coral: sin integración con el shell: {e}");
+            }
         }
         let session = Session::spawn(opts, move || {
             // One wake-up in flight at a time; the UI takes the newest frame.
@@ -165,6 +189,9 @@ impl TerminalView {
             running_since: None,
             dim: false,
             exited: false,
+            selected_block: None,
+            hovered_block: None,
+            recorded_block: 0,
             _frames: frames,
             _ticker: ticker,
         }
@@ -220,6 +247,18 @@ impl TerminalView {
             searching_lines: self.find.as_ref().map(|f| f.lines.len()),
             branch: self.branch.clone().map(Into::into),
             running_for: self.running_since.map(|t| t.elapsed()),
+            last_exit: snap.and_then(|s| {
+                s.blocks
+                    .iter()
+                    .rev()
+                    .find(|b| b.end_row.is_some())
+                    .and_then(|b| b.exit)
+            }),
+            selected_block: self.selected().map(|b| BlockSummary {
+                command: b.command.clone().into(),
+                exit: b.exit,
+                duration: b.duration,
+            }),
         }
     }
 
@@ -240,6 +279,11 @@ impl TerminalView {
             if self.find_key(&ks.key, m.shift, m.alt, cx) {
                 cx.stop_propagation();
             }
+            return;
+        }
+        if ks.key == "escape" && self.selected_block.take().is_some() {
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         let app_cursor = self.snapshot.as_ref().is_some_and(|s| s.app_cursor);
@@ -266,6 +310,7 @@ impl TerminalView {
 
     /// Bytes typed by the user: drop any selection and go back to the live area.
     fn send_input(&mut self, bytes: &[u8]) {
+        self.selected_block = None;
         if self.has_selection {
             self.session.clear_selection();
             self.has_selection = false;
@@ -307,6 +352,15 @@ impl TerminalView {
         let Some(p) = self.screen_point(col, row) else {
             return;
         };
+        // A click on a command's bar in the left margin selects the block.
+        if ev.position.x < layout.origin.x
+            && let Some(id) = self.block_at(p.row).map(|b| b.id)
+        {
+            self.selected_block = (self.selected_block != Some(id)).then_some(id);
+            cx.notify();
+            return;
+        }
+        self.selected_block = None;
         match ev.click_count {
             1 if ev.modifiers.shift && self.has_selection => self.session.select_extend(p),
             1 => {
@@ -347,6 +401,20 @@ impl TerminalView {
         });
         if hot != self.hover_scrollbar {
             self.hover_scrollbar = hot;
+            cx.notify();
+        }
+        let hovered = if self.drag.is_none() && layout.bounds.contains(&ev.position) && !hot {
+            layout
+                .cell_at(ev.position)
+                .and_then(|(col, row)| self.screen_point(col, row))
+                .and_then(|p| self.block_at(p.row))
+                .filter(|b| b.end_row.is_some())
+                .map(|b| b.id)
+        } else {
+            None
+        };
+        if hovered != self.hovered_block {
+            self.hovered_block = hovered;
             cx.notify();
         }
         if ev.pressed_button != Some(MouseButton::Left) {
@@ -512,6 +580,304 @@ impl TerminalView {
         self.zoom(0.0, cx);
     }
 
+    // ---- blocks ---------------------------------------------------------
+
+    fn blocks(&self) -> Arc<Vec<BlockInfo>> {
+        self.snapshot
+            .as_ref()
+            .map(|s| s.blocks.clone())
+            .unwrap_or_default()
+    }
+
+    fn span(&self, b: &BlockInfo) -> Option<(u32, u32)> {
+        paint::block_span(b, self.snapshot.as_deref()?)
+    }
+
+    fn selected(&self) -> Option<BlockInfo> {
+        let id = self.selected_block?;
+        self.blocks().iter().find(|b| b.id == id).cloned()
+    }
+
+    /// The command block covering screen row `row`.
+    fn block_at(&self, row: u32) -> Option<BlockInfo> {
+        let snap = self.snapshot.as_deref()?;
+        snap.blocks
+            .iter()
+            .find(|b| paint::block_span(b, snap).is_some_and(|(s, e)| row >= s && row < e))
+            .cloned()
+    }
+
+    /// Selects a block and scrolls so its first line is in view.
+    fn select_block(&mut self, b: &BlockInfo, cx: &mut Context<Self>) {
+        self.selected_block = Some(b.id);
+        if let (Some(snap), Some((start, end))) = (self.snapshot.as_deref(), self.span(b)) {
+            let top = snap.viewport_top;
+            let bottom = top + u32::from(snap.rows);
+            if start < top || end > bottom {
+                self.session.scroll_to_row(start.saturating_sub(1));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Blocks that ran a command, oldest first.
+    fn command_blocks(&self) -> Vec<BlockInfo> {
+        self.blocks()
+            .iter()
+            .filter(|b| b.output_row.is_some())
+            .cloned()
+            .collect()
+    }
+
+    fn previous_block(&mut self, _: &act::PreviousBlock, _w: &mut Window, cx: &mut Context<Self>) {
+        let list = self.command_blocks();
+        let pick = match self.selected_block {
+            Some(id) => {
+                let i = list.iter().position(|b| b.id == id).unwrap_or(0);
+                list.get(i.saturating_sub(1)).cloned()
+            }
+            None => list.last().cloned(),
+        };
+        match pick {
+            Some(b) => self.select_block(&b, cx),
+            // No integration: fall back to scrolling a page.
+            None => self
+                .session
+                .scroll(-i32::from(self.layout.borrow().rows.max(1))),
+        }
+        cx.notify();
+    }
+
+    fn next_block(&mut self, _: &act::NextBlock, _w: &mut Window, cx: &mut Context<Self>) {
+        let list = self.command_blocks();
+        let next = self
+            .selected_block
+            .and_then(|id| list.iter().position(|b| b.id == id))
+            .and_then(|i| list.get(i + 1).cloned());
+        match next {
+            Some(b) => self.select_block(&b, cx),
+            None => {
+                self.selected_block = None;
+                self.session.scroll_to_bottom();
+            }
+        }
+        cx.notify();
+    }
+
+    fn go_to_last_error(
+        &mut self,
+        _: &act::GoToLastError,
+        _w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self
+            .selected()
+            .filter(BlockInfo::failed)
+            .map_or(u64::MAX, |b| b.id);
+        if let Some(b) = self
+            .command_blocks()
+            .into_iter()
+            .rev()
+            .find(|b| b.failed() && b.id < before)
+        {
+            self.select_block(&b, cx);
+        }
+    }
+
+    /// The block the copy actions use: the selected one, else the last one
+    /// that ran.
+    fn target_block(&self) -> Option<BlockInfo> {
+        self.selected().or_else(|| {
+            self.command_blocks()
+                .into_iter()
+                .rev()
+                .find(|b| b.end_row.is_some())
+        })
+    }
+
+    fn block_output(&self, b: &BlockInfo) -> String {
+        let (Some(start), Some((_, end))) = (b.output_row, self.span(b)) else {
+            return String::new();
+        };
+        let lines = self.session.screen_lines();
+        let end = (end as usize).min(lines.len());
+        let start = (start as usize).min(end);
+        lines[start..end].join("\n").trim_end().to_owned()
+    }
+
+    fn copy_block_output(
+        &mut self,
+        _: &act::CopyBlockOutput,
+        _w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(b) = self.target_block() {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.block_output(&b)));
+        }
+    }
+
+    fn copy_block_command(
+        &mut self,
+        _: &act::CopyBlockCommand,
+        _w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(b) = self.target_block().filter(|b| !b.command.is_empty()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(b.command));
+        }
+    }
+
+    /// Types `text` and Enter, as if the user had.
+    pub fn type_line(&mut self, text: &str) {
+        self.send_input(text.as_bytes());
+        self.send_input(b"\r");
+    }
+
+    fn rerun_block(&mut self, b: &BlockInfo) {
+        if b.command.is_empty() {
+            return;
+        }
+        let bracketed = self.snapshot.as_ref().is_some_and(|s| s.bracketed_paste);
+        // Ctrl-E Ctrl-U clears whatever is typed at the prompt first.
+        self.send_input(b"\x05\x15");
+        self.send_input(&paste::encode(&b.command, bracketed));
+        self.send_input(b"\r");
+    }
+
+    /// Writes newly finished commands to history.
+    fn record_history(&mut self) {
+        let Some(snap) = self.snapshot.as_deref() else {
+            return;
+        };
+        for b in snap.blocks.iter() {
+            if b.id <= self.recorded_block || b.end_row.is_none() {
+                continue;
+            }
+            self.recorded_block = b.id;
+            if b.command.trim().is_empty() {
+                continue;
+            }
+            crate::history::record(coral_history::Entry {
+                command: b.command.clone(),
+                cwd: b.cwd.as_deref().map(file_url_path),
+                exit: b.exit,
+                duration_ms: b.duration.map(|d| d.as_millis() as u64),
+                started_at: b.started_at.unwrap_or_else(now_unix),
+            });
+        }
+    }
+
+    /// The card over a hovered or selected command: status, time and actions.
+    fn block_card(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let id = self.hovered_block.or(self.selected_block)?;
+        let snap = self.snapshot.as_deref()?;
+        if snap.alt_screen || self.find.is_some() {
+            return None;
+        }
+        let b = snap.blocks.iter().find(|b| b.id == id)?.clone();
+        b.end_row?;
+        let (start, _) = paint::block_span(&b, snap)?;
+        let layout = *self.layout.borrow();
+        let row = start.max(snap.viewport_top);
+        if row >= snap.viewport_top + u32::from(snap.rows) {
+            return None;
+        }
+        let top = layout.origin.y - layout.bounds.origin.y
+            + layout.cell_h * ((row - snap.viewport_top) as f32)
+            + px(2.0);
+        let right = layout.bounds.right()
+            - (layout.origin.x + layout.cell_w * f32::from(snap.cols))
+            + px(4.0);
+        let ui = THEME.ui;
+        let r = THEME.radii;
+        let (icon, color) = match b.exit {
+            Some(0) => ("✓", ui.success),
+            Some(_) => ("✕", ui.danger),
+            None => ("•", ui.text_muted),
+        };
+        let mut status = String::new();
+        if let Some(code) = b.exit.filter(|c| *c != 0) {
+            status.push_str(&format!("código {code}"));
+        }
+        if let Some(d) = b.duration {
+            if !status.is_empty() {
+                status.push_str(" · ");
+            }
+            status.push_str(&short_duration(d));
+        }
+        if let Some(t) = b.started_at {
+            if !status.is_empty() {
+                status.push_str(" · ");
+            }
+            status.push_str(&clock(t));
+        }
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(r.icon))
+                .text_color(rgb(ui.text_body))
+                .hover(|s| s.bg(rgb(ui.bg_surface)).text_color(rgb(ui.text_primary)))
+                .child(label)
+        };
+        let (b1, b2, b3) = (b.clone(), b.clone(), b.clone());
+        Some(
+            div()
+                .absolute()
+                .top(top)
+                .right(right)
+                .occlude()
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .pl(px(8.0))
+                .pr(px(2.0))
+                .py(px(2.0))
+                .rounded(px(r.control))
+                .bg(rgba(ui.bg_raised, 0.96))
+                .border_1()
+                .border_color(rgb(ui.track))
+                .shadow_md()
+                .font_family(UI_FONT)
+                .text_size(px(11.0))
+                .child(
+                    div()
+                        .text_color(rgb(color))
+                        .font_weight(FontWeight::BOLD)
+                        .child(icon),
+                )
+                .child(
+                    div()
+                        .pl(px(4.0))
+                        .pr(px(6.0))
+                        .text_color(rgb(ui.text_muted))
+                        .child(status),
+                )
+                .child(div().w(px(1.0)).h(px(14.0)).bg(rgb(ui.track)))
+                .child(
+                    button("blk-copy-cmd", "Copiar comando").on_click(cx.listener(
+                        move |_, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(b1.command.clone()));
+                        },
+                    )),
+                )
+                .child(
+                    button("blk-copy-out", "Copiar salida").on_click(cx.listener(
+                        move |v, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(v.block_output(&b2)));
+                        },
+                    )),
+                )
+                .child(
+                    button("blk-rerun", "Repetir").on_click(cx.listener(move |v, _, _, cx| {
+                        v.rerun_block(&b3);
+                        cx.notify();
+                    })),
+                ),
+        )
+    }
+
     // ---- find -----------------------------------------------------------
 
     fn open_find(&mut self, _: &act::Find, window: &mut Window, cx: &mut Context<Self>) {
@@ -525,6 +891,10 @@ impl TerminalView {
                 state: SearchState::default(),
                 lines: Vec::new(),
                 lines_fed_at: None,
+                scope: self.selected().and_then(|b| {
+                    let (start, end) = self.span(&b)?;
+                    Some((start, end, b.command.clone()))
+                }),
             });
             self.run_search(cx);
         } else if let Some(f) = self.find.as_mut() {
@@ -593,7 +963,26 @@ impl TerminalView {
         let opts = SearchOptions {
             case_sensitive: f.case_sensitive,
         };
-        f.state = SearchState::run(&f.query, opts, &f.lines, near_row);
+        f.state = match &f.scope {
+            // Blank every row outside the block, so rows keep their numbers.
+            Some((start, end, _)) => {
+                let scoped: Vec<String> = f
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| {
+                        let i = i as u32;
+                        if i >= *start && i < *end {
+                            l.clone()
+                        } else {
+                            String::new()
+                        }
+                    })
+                    .collect();
+                SearchState::run(&f.query, opts, &scoped, near_row)
+            }
+            None => SearchState::run(&f.query, opts, &f.lines, near_row),
+        };
         if let Some(m) = f.state.current_match() {
             self.session.reveal_row(m.row);
         }
@@ -748,14 +1137,54 @@ impl TerminalView {
         } else {
             f.query.clone().into()
         };
+        let scope = f.scope.as_ref().map(|(_, _, cmd)| {
+            let cmd: SharedString = cmd.lines().next().unwrap_or("").to_owned().into();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .pt(px(6.0))
+                .mt(px(6.0))
+                .border_t_1()
+                .border_color(rgb(ui.track))
+                .text_size(px(12.0))
+                .text_color(rgb(ui.text_muted))
+                .child("Solo en")
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .font_family(self.config.font.family.clone())
+                        .text_color(rgb(ui.text_body))
+                        .child(cmd),
+                )
+                .child(
+                    div()
+                        .id("find-widen")
+                        .px(px(6.0))
+                        .py(px(1.0))
+                        .rounded(px(r.icon))
+                        .text_color(rgb(ui.accent_fg))
+                        .hover(|s| s.bg(rgb(ui.bg_surface)))
+                        .child("Buscar en todo")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(f) = this.find.as_mut() {
+                                f.scope = None;
+                            }
+                            this.run_search(cx);
+                        })),
+                )
+        });
         div()
             .absolute()
             .top(px(10.0))
             .right(px(16.0))
             .w(px(360.0))
             .flex()
-            .items_center()
-            .gap(px(8.0))
+            .flex_col()
             .pl(px(12.0))
             .pr(px(6.0))
             .py(px(6.0))
@@ -767,52 +1196,59 @@ impl TerminalView {
             .font_family(UI_FONT)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
                     .items_center()
-                    .overflow_hidden()
-                    .font_family(self.config.font.family.clone())
-                    .text_size(px(13.0))
+                    .gap(px(8.0))
                     .child(
                         div()
-                            .when(f.replace_on_type, |d| {
-                                d.bg(rgba(ui.focus, 0.28)).rounded(px(2.0))
-                            })
-                            .text_color(if f.query.is_empty() {
-                                rgb(ui.text_muted)
-                            } else {
-                                rgb(ui.text_primary)
-                            })
-                            .child(query_text),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .overflow_hidden()
+                            .font_family(self.config.font.family.clone())
+                            .text_size(px(13.0))
+                            .child(
+                                div()
+                                    .when(f.replace_on_type, |d| {
+                                        d.bg(rgba(ui.focus, 0.28)).rounded(px(2.0))
+                                    })
+                                    .text_color(if f.query.is_empty() {
+                                        rgb(ui.text_muted)
+                                    } else {
+                                        rgb(ui.text_primary)
+                                    })
+                                    .child(query_text),
+                            )
+                            .when(!f.replace_on_type, |d| {
+                                d.child(div().w(px(1.5)).h(px(16.0)).bg(rgb(ui.accent)))
+                            }),
                     )
-                    .when(!f.replace_on_type, |d| {
-                        d.child(div().w(px(1.5)).h(px(16.0)).bg(rgb(ui.accent)))
-                    }),
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.0))
+                            .text_color(rgb(ui.text_muted))
+                            .child(count),
+                    )
+                    .child(
+                        button("find-case", "Aa", f.case_sensitive)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_case(cx))),
+                    )
+                    .child(
+                        button("find-up", "↑", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
+                    )
+                    .child(
+                        button("find-down", "↓", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
+                    )
+                    .child(
+                        button("find-close", "✕", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),
+                    ),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(12.0))
-                    .text_color(rgb(ui.text_muted))
-                    .child(count),
-            )
-            .child(
-                button("find-case", "Aa", f.case_sensitive)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_case(cx))),
-            )
-            .child(
-                button("find-up", "↑", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
-            )
-            .child(
-                button("find-down", "↓", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
-            )
-            .child(
-                button("find-close", "✕", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),
-            )
+            .children(scope)
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -933,6 +1369,7 @@ impl Render for TerminalView {
         }
         self.check_exit(cx);
         self.refresh_process();
+        self.record_history();
 
         let ui = THEME.ui;
         let entity = cx.entity();
@@ -965,6 +1402,9 @@ impl Render for TerminalView {
         let scrollbar_hot =
             self.hover_scrollbar || matches!(self.drag, Some(Drag::Scrollbar { .. }));
 
+        let selected_block = self.selected_block;
+        let hovered_block = self.hovered_block;
+        let card = self.block_card(cx);
         let prepaint_layout = layout.clone();
         let prepaint_snapshot = snapshot.clone();
         let grid = canvas(
@@ -1029,6 +1469,8 @@ impl Render for TerminalView {
                     preedit: preedit.as_deref(),
                     show_scrollbar,
                     scrollbar_hot,
+                    selected_block,
+                    hovered_block,
                 };
                 paint::paint_grid(&snap, &l, &font, px(font_size), THEME, &ov, window, cx);
             },
@@ -1053,6 +1495,11 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::find_next))
             .on_action(cx.listener(Self::find_prev))
             .on_action(cx.listener(Self::scroll_to_top))
+            .on_action(cx.listener(Self::previous_block))
+            .on_action(cx.listener(Self::next_block))
+            .on_action(cx.listener(Self::go_to_last_error))
+            .on_action(cx.listener(Self::copy_block_output))
+            .on_action(cx.listener(Self::copy_block_command))
             .on_action(cx.listener(Self::scroll_to_bottom))
             .on_action(cx.listener(Self::page_up))
             .on_action(cx.listener(Self::page_down))
@@ -1072,6 +1519,7 @@ impl Render for TerminalView {
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_scroll(cx.listener(Self::on_scroll))
                     .child(grid)
+                    .children(card)
                     .when_some(self.find.as_ref(), |d, f| d.child(self.find_bar(f, cx))),
             )
     }
@@ -1171,9 +1619,93 @@ impl EntityInputHandler for TerminalView {
     }
 }
 
+/// `file://host/Users/a%20b` → `/Users/a b`.
+pub fn file_url_path(url: &str) -> String {
+    let rest = url.strip_prefix("file://").unwrap_or(url);
+    let path = rest.find('/').map_or(rest, |i| &rest[i..]);
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+            && let Ok(v) = u8::from_str_radix(&path[i + 1..i + 3], 16)
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// `0,8 s`, `12 s`, `2 min 5 s`, `1 h 4 min`.
+pub fn short_duration(d: Duration) -> String {
+    let ms = d.as_millis();
+    if ms < 1000 {
+        return format!("{} ms", ms);
+    }
+    if ms < 10_000 {
+        let tenths = (ms + 50) / 100;
+        return format!("{},{} s", tenths / 10, tenths % 10);
+    }
+    let s = d.as_secs();
+    match s {
+        0..=59 => format!("{s} s"),
+        60..=3599 => {
+            if s.is_multiple_of(60) {
+                format!("{} min", s / 60)
+            } else {
+                format!("{} min {} s", s / 60, s % 60)
+            }
+        }
+        _ => format!("{} h {} min", s / 3600, (s % 3600) / 60),
+    }
+}
+
+/// Local wall-clock time `HH:MM:SS` for Unix seconds.
+pub fn clock(unix: u64) -> String {
+    let t = unix as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: localtime_r only writes into `tm`.
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return String::new();
+    }
+    format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::group_thousands;
+    use super::{Duration, file_url_path, group_thousands, short_duration};
+
+    #[test]
+    fn file_urls_become_paths() {
+        assert_eq!(
+            file_url_path("file://mac/Users/ana/Mis%20Cosas"),
+            "/Users/ana/Mis Cosas"
+        );
+        assert_eq!(file_url_path("file://mac/tmp/%E2%9C%93"), "/tmp/✓");
+        assert_eq!(file_url_path("file://mac/a%2"), "/a%2");
+    }
+
+    #[test]
+    fn durations_are_short_and_spanish() {
+        assert_eq!(short_duration(Duration::from_millis(80)), "80 ms");
+        assert_eq!(short_duration(Duration::from_millis(1240)), "1,2 s");
+        assert_eq!(short_duration(Duration::from_secs(42)), "42 s");
+        assert_eq!(short_duration(Duration::from_secs(125)), "2 min 5 s");
+        assert_eq!(short_duration(Duration::from_secs(3900)), "1 h 5 min");
+    }
 
     #[test]
     fn groups_digits_with_thin_spaces() {

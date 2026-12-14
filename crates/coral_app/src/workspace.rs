@@ -17,7 +17,7 @@ use crate::actions as act;
 use crate::paint::{rgb, rgba};
 use crate::pane_tree::{Axis, Direction, Node, PaneId};
 use crate::session_store::{SavedTab, SavedWindow};
-use crate::terminal_view::{Exited, TabInfo, TerminalView, group_thousands};
+use crate::terminal_view::{Exited, TabInfo, TerminalView, group_thousands, short_duration};
 
 const THEME: &Theme = &CORAL_DARK;
 const UI_FONT: &str = ".SystemUIFont";
@@ -289,6 +289,13 @@ impl Workspace {
         }
     }
 
+    /// Types a command and Enter into the focused pane (scripted demos).
+    pub fn type_into_focused(&self, text: &str, cx: &mut Context<Self>) {
+        if let Some(v) = self.focused_view() {
+            v.update(cx, |t, _| t.type_line(text));
+        }
+    }
+
     // ---- config and session ---------------------------------------------
 
     pub fn apply_config(
@@ -438,6 +445,8 @@ impl Workspace {
                     Some(d) => format!("{} · {}", info.process, human_duration(d)).into(),
                     None => format!("{} · corriendo", info.process).into(),
                 }
+            } else if let Some(code) = info.last_exit.filter(|c| *c != 0) {
+                format!("falló · código {code}").into()
             } else {
                 match &info.branch {
                     Some(b) => format!("{b} · {}", info.subtitle).into(),
@@ -480,7 +489,13 @@ impl Workspace {
                                     .border_2()
                                     .border_color(rgba(ui.accent, 0.18))
                             })
-                            .when(!info.running, |d| d.bg(rgb(ui.track_strong))),
+                            .when(!info.running, |d| {
+                                d.bg(rgb(match info.last_exit {
+                                    Some(0) => ui.success,
+                                    Some(_) => ui.danger,
+                                    None => ui.track_strong,
+                                }))
+                            }),
                     )
                     .child(
                         div()
@@ -627,10 +642,21 @@ impl Workspace {
 
     fn status_bar(&self, info: &TabInfo, tab: &Tab) -> impl IntoElement {
         let ui = THEME.ui;
-        let left: SharedString = match info.searching_lines {
-            Some(n) => format!("Buscando en {} líneas", group_thousands(n)).into(),
-            None => info.process.clone(),
+        let left: SharedString = match (info.searching_lines, &info.selected_block) {
+            (Some(n), _) => format!("Buscando en {} líneas", group_thousands(n)).into(),
+            (None, Some(b)) => {
+                let mut s = format!("Comando: {}", b.command.lines().next().unwrap_or(""));
+                if let Some(code) = b.exit.filter(|c| *c != 0) {
+                    s.push_str(&format!(" · código {code}"));
+                }
+                if let Some(d) = b.duration {
+                    s.push_str(&format!(" · {}", short_duration(d)));
+                }
+                s.into()
+            }
+            (None, None) => info.process.clone(),
         };
+        let block_hints = info.searching_lines.is_none() && info.selected_block.is_some();
         let panes = tab.tree.panes().len();
         div()
             .flex()
@@ -645,7 +671,14 @@ impl Workspace {
             .font_family(UI_FONT)
             .text_size(px(12.0))
             .text_color(rgb(ui.text_muted))
-            .child(left)
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(left),
+            )
             .when(tab.zoomed && panes > 1, |d| {
                 d.child(
                     div()
@@ -667,7 +700,22 @@ impl Workspace {
                         .child("cerrar"),
                 )
             })
-            .when(info.searching_lines.is_none(), |d| {
+            .when(block_hints, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .child(kbd("⌘⇧C"))
+                        .child("copiar salida")
+                        .child(kbd("⌘⌥C"))
+                        .child("copiar comando")
+                        .child(kbd("⌘F"))
+                        .child("buscar aquí")
+                        .child(kbd("esc"))
+                        .child("soltar"),
+                )
+            })
+            .when(info.searching_lines.is_none() && !block_hints, |d| {
                 d.child(
                     div()
                         .flex()

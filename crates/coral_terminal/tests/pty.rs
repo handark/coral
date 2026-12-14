@@ -201,3 +201,131 @@ fn login_shell_first_screen() {
     let snap = wait_for(&s, "anything", |_| true);
     println!("---\n{}\n---", snap.text());
 }
+
+/// zsh with Coral's integration and an empty user config folder.
+fn zsh_integrated(cols: u16, rows: u16) -> Session {
+    zsh_integrated_with(cols, rows, "PS1='$ '\n")
+}
+
+/// Same, with `zshrc` as the user's `.zshrc`.
+fn zsh_integrated_with(cols: u16, rows: u16, zshrc: &str) -> Session {
+    let base = std::env::temp_dir().join(format!(
+        "coral-int-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let user = base.join("user");
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(user.join(".zshrc"), zshrc).unwrap();
+    let mut o = SessionOptions::new("/bin/zsh", CORAL_DARK.terminal);
+    o.args = vec!["-i".into()];
+    o.cols = cols;
+    o.rows = rows;
+    o.cwd = Some(std::env::temp_dir());
+    o.env = vec![("ZDOTDIR".into(), user.to_string_lossy().into_owned())];
+    assert!(coral_terminal::shell_integration::apply(&mut o, &base.join("shell")).unwrap());
+    Session::spawn(o, || {}).expect("spawn zsh")
+}
+
+#[test]
+fn shell_integration_makes_blocks_with_exit_codes_and_durations() {
+    let s = zsh_integrated(60, 12);
+    wait_for(&s, "first prompt block", |g| !g.blocks.is_empty());
+    run(&s, "echo uno");
+    run(&s, "false");
+    run(&s, "sleep 0.3");
+    let snap = wait_for(&s, "three finished commands", |g| {
+        g.blocks.iter().filter(|b| b.end_row.is_some()).count() == 3
+    });
+    let b = &snap.blocks;
+    assert_eq!(b[0].command, "echo uno");
+    assert_eq!(b[0].exit, Some(0));
+    assert_eq!(b[1].command, "false");
+    assert_eq!(b[1].exit, Some(1));
+    assert_eq!(b[2].command, "sleep 0.3");
+    let d = b[2].duration.unwrap();
+    assert!(
+        d >= Duration::from_millis(290) && d < Duration::from_secs(3),
+        "{d:?}"
+    );
+    // The output of `echo uno` sits between its output and end rows.
+    let lines = s.screen_lines();
+    let (o, e) = (
+        b[0].output_row.unwrap() as usize,
+        b[0].end_row.unwrap() as usize,
+    );
+    assert_eq!(lines[o..e].join("\n").trim(), "uno");
+    // The shell reported its folder through OSC 7.
+    assert!(
+        b[0].cwd
+            .as_deref()
+            .is_some_and(|p| p.starts_with("file://"))
+    );
+}
+
+#[test]
+fn shell_integration_survives_multiline_and_hostile_commands() {
+    let s = zsh_integrated(60, 12);
+    wait_for(&s, "prompt", |g| !g.blocks.is_empty());
+    // A command that prints an OSC terminator must not end our mark early.
+    run(&s, "echo 'a\\a b' ; printf 'x\\n'");
+    let snap = wait_for(&s, "finished", |g| {
+        g.blocks.iter().any(|b| b.end_row.is_some())
+    });
+    assert_eq!(snap.blocks[0].command, "echo 'a\\a b' ; printf 'x\\n'");
+}
+
+#[test]
+fn shell_integration_survives_prompt_frameworks_that_rebuild_ps1() {
+    // Like powerlevel10k and starship: a precmd hook added after ours that
+    // replaces PS1 on every prompt, with a two-line prompt.
+    let zshrc = r#"
+_fw_precmd() { PS1=$'%F{blue}%~%f\n%F{green}❯%f ' }
+autoload -Uz add-zsh-hook
+add-zsh-hook precmd _fw_precmd
+"#;
+    let s = zsh_integrated_with(60, 14, zshrc);
+    wait_for(&s, "prompt", |g| !g.blocks.is_empty());
+    run(&s, "true");
+    run(&s, "(exit 3)");
+    let snap = wait_for(&s, "two finished", |g| {
+        g.blocks.iter().filter(|b| b.end_row.is_some()).count() == 2
+    });
+    assert_eq!(snap.blocks[0].exit, Some(0));
+    assert_eq!(snap.blocks[1].exit, Some(3));
+    assert_eq!(snap.blocks[1].command, "(exit 3)");
+    // Each block starts on the first line of its two-line prompt.
+    let lines = s.screen_lines();
+    assert!(
+        lines[snap.blocks[1].prompt_row as usize].starts_with('/'),
+        "{lines:?}"
+    );
+}
+
+/// Your real login shell and dotfiles with the integration on. Run by hand:
+/// `script/cargo test -p coral_terminal --test pty real_config -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn real_config_blocks() {
+    let mut o = SessionOptions::new(
+        std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into()),
+        CORAL_DARK.terminal,
+    );
+    o.cols = 100;
+    o.rows = 30;
+    let dir = std::env::temp_dir().join(format!("coral-real-{}", std::process::id()));
+    coral_terminal::shell_integration::apply(&mut o, &dir).unwrap();
+    let s = Session::spawn(o, || {}).expect("spawn");
+    wait_for(&s, "prompt block", |g| !g.blocks.is_empty());
+    run(&s, "ls /nope-coral");
+    run(&s, "echo hola");
+    let snap = wait_for(&s, "two finished", |g| {
+        g.blocks.iter().filter(|b| b.end_row.is_some()).count() >= 2
+    });
+    println!("{}", snap.text());
+    for b in snap.blocks.iter() {
+        println!("{b:?}");
+    }
+    assert_eq!(snap.blocks[0].exit, Some(1));
+    assert_eq!(snap.blocks[1].exit, Some(0));
+}

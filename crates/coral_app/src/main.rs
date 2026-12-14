@@ -2,6 +2,7 @@
 
 mod actions;
 mod git;
+mod history;
 mod input;
 mod paint;
 mod palette;
@@ -51,6 +52,7 @@ scrollback = 10000    # líneas
 shell = ""            # vacío: tu $SHELL
 copy_on_select = false
 option_as_meta = false  # true: Option envía Meta (ESC) en vez de @ # | [ ] { }
+shell_integration = true  # bloques, código de salida y carpeta (no toca tus dotfiles)
 "#;
 
 fn open_workspace(
@@ -191,7 +193,15 @@ fn main() {
         // startup, for scripted user tests and screenshots.
         if let Ok(list) = std::env::var("CORAL_DEMO_ACTIONS") {
             cx.spawn(async move |cx| {
-                for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                // One step per line (or comma-separated); `$ cmd` types a
+                // command into the focused pane and presses Enter.
+                let sep = if list.contains('\n') { '\n' } else { ',' };
+                let steps: Vec<String> = list
+                    .split(sep)
+                    .map(|n| n.trim().to_owned())
+                    .filter(|n| !n.is_empty())
+                    .collect();
+                for name in steps {
                     cx.background_executor()
                         .timer(Duration::from_millis(900))
                         .await;
@@ -199,6 +209,10 @@ fn main() {
                         let Some(w) = workspaces(cx).into_iter().next() else {
                             return;
                         };
+                        if let Some(cmd) = name.strip_prefix("$ ") {
+                            let _ = w.update(cx, |ws, _, cx| ws.type_into_focused(cmd, cx));
+                            return;
+                        }
                         match cx.build_action(&format!("coral::{name}"), None) {
                             Ok(action) => {
                                 let _ = w

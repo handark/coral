@@ -75,6 +75,9 @@ pub struct TerminalConfig {
     /// types. Off by default: Spanish and other layouts need Option for
     /// `@ # | [ ] { } \ ~`.
     pub option_as_meta: bool,
+    /// Load Coral's zsh integration (command blocks, exit codes, folder).
+    /// Your dotfiles are never edited.
+    pub shell_integration: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -121,6 +124,7 @@ impl Default for TerminalConfig {
             scroll_on_output: false,
             copy_on_select: false,
             option_as_meta: false,
+            shell_integration: true,
         }
     }
 }

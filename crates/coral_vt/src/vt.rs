@@ -11,7 +11,9 @@ use libghostty_vt::style::{RgbColor, Underline};
 use libghostty_vt::terminal::{Mode, Point, PointCoordinate, PointSpace, ScrollViewport};
 use libghostty_vt::{RenderState, Terminal, TerminalOptions};
 
+use crate::blocks::Blocks;
 use crate::grid::{Cell, CellFlags, CursorShape, GridSnapshot, ScreenPoint};
+use crate::marks::MarkScanner;
 
 /// Bytes the terminal wants written back to the PTY (device reports, etc.).
 pub type PtyWriter = Box<dyn FnMut(&[u8]) + Send>;
@@ -38,6 +40,10 @@ pub struct Vt {
     cells_it: CellIterator<'static>,
     selection: Option<SelectionState>,
     fed_at: Instant,
+    marks: MarkScanner,
+    blocks: Blocks,
+    /// Bumped whenever rows may move (output, resize, clear).
+    epoch: u64,
 }
 
 fn to_rgb(c: RgbColor) -> Rgb {
@@ -89,6 +95,9 @@ impl Vt {
             cells_it: CellIterator::new().expect("cell iterator"),
             selection: None,
             fed_at: Instant::now(),
+            marks: MarkScanner::new(),
+            blocks: Blocks::default(),
+            epoch: 0,
         };
         vt.set_colors(colors);
         vt
@@ -115,12 +124,43 @@ impl Vt {
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.term.vt_write(bytes);
+        // Feed up to each shell mark, then note where the cursor is.
+        let mut start = 0;
+        for (end, mark) in self.marks.scan(bytes) {
+            self.term.vt_write(&bytes[start..end]);
+            start = end;
+            if matches!(self.term.active_screen(), Ok(Screen::Alternate)) {
+                continue;
+            }
+            let pwd = self
+                .term
+                .pwd()
+                .ok()
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned);
+            self.blocks.apply(mark, &self.term, pwd);
+        }
+        self.term.vt_write(&bytes[start..]);
         self.fed_at = Instant::now();
+        self.epoch += 1;
+    }
+
+    /// Every command block still in history, oldest first.
+    pub fn blocks(&mut self) -> std::sync::Arc<Vec<crate::BlockInfo>> {
+        self.blocks.infos(self.epoch)
+    }
+
+    /// Clears the screen and history, like ⌘K.
+    pub fn clear_history(&mut self) {
+        // ED 3 clears scrollback; ED 2 + home clears the screen.
+        self.term.vt_write(b"\x1b[H\x1b[2J\x1b[3J");
+        self.blocks.clear();
+        self.epoch += 1;
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w_px: u32, cell_h_px: u32) {
         let _ = self.term.resize(cols, rows, cell_w_px, cell_h_px);
+        self.epoch += 1;
     }
 
     /// Scrolls the viewport by `delta` rows; negative goes up into history.
@@ -385,6 +425,7 @@ impl Vt {
             mouse_tracking,
             alt_screen,
             fed_at: self.fed_at,
+            blocks: self.blocks.infos(self.epoch),
         }
     }
 }
@@ -393,6 +434,7 @@ impl Vt {
 mod tests {
     use super::*;
     use coral_theme::CORAL_DARK;
+    use std::time::Duration;
 
     fn vt(cols: u16, rows: u16) -> Vt {
         Vt::new(cols, rows, 1000, &CORAL_DARK.terminal, Box::new(|_| {}))
@@ -481,6 +523,60 @@ mod tests {
         assert!(s.bracketed_paste);
         assert!(s.app_cursor);
         assert!(s.alt_screen);
+    }
+
+    fn run(t: &mut Vt, cmd: &str, output: &str, code: i32) {
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        t.feed(format!("{cmd}\r\n\x1b]7777;cmd={cmd}\x07\x1b]133;C\x07").as_bytes());
+        t.feed(output.as_bytes());
+        t.feed(format!("\x1b]7777;dur_ms=1500\x07\x1b]133;D;{code}\x07").as_bytes());
+    }
+
+    #[test]
+    fn blocks_follow_commands() {
+        let mut t = vt(30, 6);
+        run(&mut t, "ls", "a\r\nb\r\n", 0);
+        run(&mut t, "false", "", 1);
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        let b = t.blocks();
+        assert_eq!(b.len(), 3);
+        assert_eq!(b[0].command, "ls");
+        assert_eq!(
+            (b[0].prompt_row, b[0].output_row, b[0].end_row),
+            (0, Some(1), Some(3))
+        );
+        assert_eq!(b[0].exit, Some(0));
+        assert_eq!(b[0].duration, Some(Duration::from_millis(1500)));
+        assert_eq!(b[1].command, "false");
+        assert!(b[1].failed());
+        assert_eq!((b[1].prompt_row, b[1].end_row), (3, Some(4)));
+        assert!(b[2].command.is_empty() && b[2].output_row.is_none());
+    }
+
+    #[test]
+    fn blocks_move_with_scrollback_and_redrawn_prompts_reuse_the_block() {
+        let mut t = vt(30, 4);
+        run(&mut t, "seq", &"x\r\n".repeat(20), 0);
+        t.feed(b"\x1b]133;A\x07$ ");
+        t.feed(b"\r\n\x1b]133;A\x07$ ");
+        let b = t.blocks();
+        assert_eq!(b.len(), 2);
+        assert_eq!(b[0].prompt_row, 0);
+        assert_eq!(b[0].end_row, Some(21));
+        assert_eq!(b[1].prompt_row, 22);
+        t.clear_history();
+        assert!(t.blocks().is_empty());
+    }
+
+    #[test]
+    fn running_block_without_finish_is_closed_by_next_prompt() {
+        let mut t = vt(30, 6);
+        t.feed(b"\x1b]133;A\x07$ cat\r\n\x1b]133;C\x07");
+        assert!(t.blocks()[0].running());
+        t.feed(b"^C\r\n\x1b]133;A\x07$ ");
+        let b = t.blocks();
+        assert!(!b[0].running());
+        assert_eq!(b[0].exit, None);
     }
 
     #[test]
