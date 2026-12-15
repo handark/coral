@@ -315,6 +315,7 @@ impl Render for Palette {
             .id("palette-scrim")
             .absolute()
             .inset_0()
+            .occlude()
             .flex()
             .justify_center()
             .pt(px(70.0))

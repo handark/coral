@@ -36,6 +36,8 @@ pub struct ThemePicker {
     top: usize,
     /// The entry being shown, so a repeat does nothing.
     previewing: Option<usize>,
+    /// Trackpad scrolling comes in small steps; this adds them up.
+    scroll_px: f32,
 }
 
 impl EventEmitter<PickerEvent> for ThemePicker {}
@@ -60,6 +62,7 @@ impl ThemePicker {
             selected: 0,
             top: 0,
             previewing: None,
+            scroll_px: 0.0,
         };
         if let Some(i) = p
             .entries
@@ -183,14 +186,16 @@ impl ThemePicker {
     }
 
     fn on_wheel(&mut self, ev: &ScrollEvent, _w: &mut Window, cx: &mut Context<Self>) {
-        let dy = ev.delta.pixel_delta(px(30.0)).y;
-        let rows = (f32::from(dy) / 30.0).round() as isize;
+        const ROW: f32 = 34.0;
+        self.scroll_px += f32::from(ev.delta.pixel_delta(px(ROW)).y);
+        let rows = (self.scroll_px / ROW).trunc() as isize;
+        cx.stop_propagation();
         if rows == 0 {
             return;
         }
+        self.scroll_px -= rows as f32 * ROW;
         let max = self.matches.len().saturating_sub(VISIBLE) as isize;
         self.top = (self.top as isize - rows).clamp(0, max.max(0)) as usize;
-        cx.stop_propagation();
         cx.notify();
     }
 
@@ -250,7 +255,9 @@ impl Render for ThemePicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = theme().ui;
         let r = theme().radii;
-        self.keep_visible();
+        // Scrolling may leave the selection off screen; only keep in range.
+        self.selected = self.selected.min(self.matches.len().saturating_sub(1));
+        self.top = self.top.min(self.matches.len().saturating_sub(VISIBLE));
         let query: SharedString = if self.query.is_empty() {
             "Busca un tema…".into()
         } else {
@@ -331,6 +338,9 @@ impl Render for ThemePicker {
             .id("theme-scrim")
             .absolute()
             .inset_0()
+            // The terminal behind must not take the mouse (and with it the
+            // keyboard) while the picker is open.
+            .occlude()
             .flex()
             .justify_end()
             .items_start()
@@ -344,6 +354,10 @@ impl Render for ThemePicker {
                     .on_key_down(cx.listener(Self::on_key))
                     .on_scroll(cx.listener(Self::on_wheel))
                     .on_click(|_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|p, _, window, cx| p.focus.focus(window, cx)),
+                    )
                     .w(px(380.0))
                     .flex()
                     .flex_col()
@@ -402,7 +416,22 @@ impl Render for ThemePicker {
                                 .child("Ningún tema se llama así. Prueba con otra palabra."),
                         )
                     })
-                    .child(list)
+                    .child(div().relative().child(list).when(count > VISIBLE, |d| {
+                        // A slim thumb: where in the list you are.
+                        let track = VISIBLE as f32 * 34.0;
+                        let h = (track * VISIBLE as f32 / count as f32).max(24.0);
+                        let y = (track - h) * self.top as f32 / (count - VISIBLE) as f32;
+                        d.child(
+                            div()
+                                .absolute()
+                                .right(px(3.0))
+                                .top(px(4.0 + y))
+                                .w(px(3.0))
+                                .h(px(h))
+                                .rounded_full()
+                                .bg(rgba(ui.text_muted, 0.45)),
+                        )
+                    }))
                     .child(
                         div()
                             .flex()
