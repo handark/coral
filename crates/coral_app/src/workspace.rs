@@ -119,6 +119,24 @@ impl Workspace {
         id
     }
 
+    /// Settings open in a new tab of Coral, in the user's editor, instead of
+    /// whatever app macOS has for .toml files. Saving applies them live.
+    fn open_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = crate::ensure_config_file();
+        let dir = path.parent().map(PathBuf::from);
+        self.add_tab(dir, window, cx);
+        if let Some(view) = self
+            .tabs
+            .get(self.active)
+            .and_then(|t| self.panes.get(&t.focused))
+        {
+            let command = config_editor_command(&path);
+            view.view.update(cx, |v, _| v.run_when_ready(command));
+        }
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
     fn add_tab(&mut self, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.spawn_pane(cwd, window, cx);
         let at = (self.active + 1).min(self.tabs.len());
@@ -836,6 +854,9 @@ impl Render for Workspace {
             .relative()
             .bg(rgba(ui.bg_base, opacity))
             .text_color(rgb(ui.text_primary))
+            .on_action(cx.listener(|ws, _: &act::OpenConfig, window, cx| {
+                ws.open_config(window, cx);
+            }))
             .on_action(cx.listener(|ws, _: &act::NewTab, window, cx| {
                 let cwd = ws.focused_cwd(cx);
                 ws.add_tab(cwd, window, cx);
@@ -949,5 +970,49 @@ mod tests {
         assert_eq!(human_duration(Duration::from_secs(42 * 60)), "42 min");
         assert_eq!(human_duration(Duration::from_secs(3600)), "1 h");
         assert_eq!(human_duration(Duration::from_secs(7500)), "2 h 5 min");
+    }
+}
+
+/// `$VISUAL`, else `$EDITOR`, else nano. The tab starts in the config
+/// folder, so the file goes by its name and the tab reads «nano config.toml».
+fn config_editor_command(path: &std::path::Path) -> String {
+    let editor = ["VISUAL", "EDITOR"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .find(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "nano".into());
+    config_editor_command_with(&editor, path)
+}
+
+fn config_editor_command_with(editor: &str, path: &std::path::Path) -> String {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let safe = name
+        .chars()
+        .all(|c| c.is_alphanumeric() || "._-".contains(c));
+    if safe {
+        format!("{editor} {name}")
+    } else {
+        format!("{editor} '{}'", name.replace('\'', r"'\''"))
+    }
+}
+
+#[cfg(test)]
+mod config_editor_tests {
+    use std::path::Path;
+
+    #[test]
+    fn opens_the_file_in_the_users_editor() {
+        let p = Path::new("/Users/a b/.config/coral/config.toml");
+        assert_eq!(
+            super::config_editor_command_with("nano", p),
+            "nano config.toml"
+        );
+        assert_eq!(
+            super::config_editor_command_with("code -w", p),
+            "code -w config.toml"
+        );
     }
 }

@@ -132,6 +132,8 @@ pub struct TerminalView {
     history_panel: Option<HistoryPanel>,
     assist: assist::Assist,
     _commands_task: Option<gpui::Task<()>>,
+    /// Command to run as soon as the shell shows its first prompt.
+    run_at_prompt: Option<String>,
     /// Last key press: the cursor stays solid while typing.
     typed_at: std::time::Instant,
     _blink: Option<gpui::Task<()>>,
@@ -246,6 +248,7 @@ impl TerminalView {
             history_panel: None,
             assist: assist::Assist::default(),
             _commands_task: None,
+            run_at_prompt: None,
             typed_at: std::time::Instant::now(),
             _blink: blink,
             _frames: frames,
@@ -846,6 +849,16 @@ impl TerminalView {
     }
 
     /// Hands a whole command to the shell, as if typed and Enter pressed.
+    /// Runs `command` once the shell is ready. Without our prompt editor
+    /// there is no reliable signal, so it is typed ahead: zsh keeps it.
+    pub fn run_when_ready(&mut self, command: String) {
+        if self.config.terminal.editor && self.config.terminal.shell_integration {
+            self.run_at_prompt = Some(command);
+        } else {
+            self.session.type_input(format!("{command}\r").as_bytes());
+        }
+    }
+
     fn submit(&mut self, text: &str) {
         let bracketed = self.snapshot.as_ref().is_some_and(|s| s.bracketed_paste);
         // Ctrl+U first, in case anything was typed into zle before.
@@ -2242,6 +2255,11 @@ impl Render for TerminalView {
         self.refresh_process();
         self.record_history();
         self.sync_editor(cx);
+        if self.editing()
+            && let Some(cmd) = self.run_at_prompt.take()
+        {
+            self.submit(&cmd);
+        }
         self.assist_tick(cx);
         self.editor_paint = None;
         if self.editing()

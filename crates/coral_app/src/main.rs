@@ -105,6 +105,18 @@ fn save_session(cx: &mut App) {
 struct CurrentConfig(Rc<Config>);
 impl gpui::Global for CurrentConfig {}
 
+/// The config file, written from the template the first time.
+pub fn ensure_config_file() -> std::path::PathBuf {
+    let path = coral_config::default_path();
+    if !path.exists() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&path, CONFIG_TEMPLATE);
+    }
+    path
+}
+
 fn main() {
     let path = coral_config::default_path();
     let (config, config_error) = match Config::load(&path) {
@@ -127,15 +139,14 @@ fn main() {
         cx.on_action(|_: &act::Hide, cx| cx.hide());
         cx.on_action(|_: &act::HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &act::ShowAll, cx| cx.unhide_other_apps());
-        let config_path = path.clone();
-        cx.on_action(move |_: &act::OpenConfig, cx| {
-            if !config_path.exists() {
-                if let Some(dir) = config_path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let _ = std::fs::write(&config_path, CONFIG_TEMPLATE);
-            }
-            cx.open_with_system(&config_path);
+        // With a window open, the workspace opens settings in a tab; this
+        // only runs with no window, so TextEdit it is.
+        cx.on_action(move |_: &act::OpenConfig, _cx| {
+            let path = ensure_config_file();
+            let _ = std::process::Command::new("/usr/bin/open")
+                .arg("-e")
+                .arg(&path)
+                .spawn();
         });
         cx.on_action(|_: &act::NewWindow, cx| {
             let cwd = cx
