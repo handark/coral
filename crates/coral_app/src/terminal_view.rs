@@ -12,7 +12,10 @@ use coral_search::{SearchOptions, SearchState};
 use coral_terminal::procinfo::tildify;
 use coral_terminal::{ProcessInfo, Session, SessionOptions, paste};
 use coral_theme::{CORAL_DARK, Rgb, Theme};
-use coral_vt::{BlockInfo, CursorShape, GridSnapshot, ScreenPoint, SelectUnit};
+use coral_vt::{
+    BlockInfo, CursorShape, GridSnapshot, MouseAction, MouseButton as VtButton, MouseInput,
+    ScreenPoint, SelectUnit,
+};
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui::{
@@ -31,6 +34,15 @@ use crate::prompt::{EditorPaint, Effect, PromptEditor};
 
 mod assist;
 
+/// Half a blink: on for this long, then off for as long.
+const BLINK: Duration = Duration::from_millis(530);
+
+/// Whether a blinking cursor shows now. It stays on for a moment after a
+/// key press so it is easy to find while typing.
+fn blink_on(since_typed: Duration) -> bool {
+    since_typed < BLINK || (since_typed.as_millis() / BLINK.as_millis()).is_multiple_of(2)
+}
+
 const THEME: &Theme = &CORAL_DARK;
 const UI_FONT: &str = ".SystemUIFont";
 /// Shell names that mean "nothing running".
@@ -42,7 +54,11 @@ pub struct Exited;
 #[derive(Clone, Copy, PartialEq)]
 enum Drag {
     Selecting,
-    Scrollbar { grab: f32 },
+    Scrollbar {
+        grab: f32,
+    },
+    /// A button held down inside a program that reads the mouse (vim).
+    Reporting(VtButton),
 }
 
 struct FindState {
@@ -116,6 +132,9 @@ pub struct TerminalView {
     history_panel: Option<HistoryPanel>,
     assist: assist::Assist,
     _commands_task: Option<gpui::Task<()>>,
+    /// Last key press: the cursor stays solid while typing.
+    typed_at: std::time::Instant,
+    _blink: Option<gpui::Task<()>>,
     _frames: gpui::Task<()>,
     _ticker: gpui::Task<()>,
 }
@@ -183,6 +202,18 @@ impl TerminalView {
             }
         });
 
+        // A blinking cursor redraws twice a second, and only then.
+        let blink = config.cursor.blink.then(|| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(BLINK).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let font_size = config.font.size;
@@ -215,6 +246,8 @@ impl TerminalView {
             history_panel: None,
             assist: assist::Assist::default(),
             _commands_task: None,
+            typed_at: std::time::Instant::now(),
+            _blink: blink,
             _frames: frames,
             _ticker: ticker,
         }
@@ -296,6 +329,7 @@ impl TerminalView {
     // ---- keyboard -------------------------------------------------------
 
     fn on_key(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.typed_at = std::time::Instant::now();
         self.pull_snapshot();
         self.sync_editor(cx);
         let ks = &ev.keystroke;
@@ -364,6 +398,55 @@ impl TerminalView {
         Some(ScreenPoint::new(r as u32, col))
     }
 
+    /// The running program reads the mouse (vim, htop, less with --mouse).
+    /// Shift keeps the mouse for selecting text, as in other terminals.
+    fn reports_mouse(&self, shift: bool) -> bool {
+        !shift && !self.editing() && self.snapshot.as_ref().is_some_and(|s| s.mouse_tracking)
+    }
+
+    fn send_mouse(
+        &self,
+        action: MouseAction,
+        button: Option<VtButton>,
+        position: gpui::Point<Pixels>,
+        mods: &gpui::Modifiers,
+    ) {
+        let l = *self.layout.borrow();
+        let (col, row) = l.cell_at(position).unwrap_or((0, 0));
+        let row = row.clamp(0, i32::from(l.rows.max(1)) - 1) as u16;
+        self.session.mouse(MouseInput {
+            action,
+            button,
+            col,
+            row,
+            shift: mods.shift,
+            alt: mods.alt,
+            ctrl: mods.control,
+        });
+    }
+
+    /// Right and middle clicks only matter to programs that read the mouse.
+    fn on_other_mouse_down(
+        &mut self,
+        ev: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window, cx);
+        if !self.reports_mouse(ev.modifiers.shift)
+            || self.layout.borrow().cell_at(ev.position).is_none()
+        {
+            return;
+        }
+        let button = match ev.button {
+            MouseButton::Right => VtButton::Right,
+            MouseButton::Middle => VtButton::Middle,
+            _ => return,
+        };
+        self.send_mouse(MouseAction::Press, Some(button), ev.position, &ev.modifiers);
+        self.drag = Some(Drag::Reporting(button));
+    }
+
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         let layout = *self.layout.borrow();
@@ -386,6 +469,19 @@ impl TerminalView {
         let Some((col, row)) = layout.cell_at(ev.position) else {
             return;
         };
+        if self.reports_mouse(ev.modifiers.shift) {
+            self.send_mouse(
+                MouseAction::Press,
+                Some(VtButton::Left),
+                ev.position,
+                &ev.modifiers,
+            );
+            self.drag = Some(Drag::Reporting(VtButton::Left));
+            self.selected_block = None;
+            self.session.clear_selection();
+            self.has_selection = false;
+            return;
+        }
         let Some(p) = self.screen_point(col, row) else {
             return;
         };
@@ -471,6 +567,19 @@ impl TerminalView {
             self.hovered_block = hovered;
             cx.notify();
         }
+        if let Some(Drag::Reporting(b)) = self.drag {
+            self.send_mouse(MouseAction::Motion, Some(b), ev.position, &ev.modifiers);
+            return;
+        }
+        if self.drag.is_none()
+            && ev.pressed_button.is_none()
+            && layout.bounds.contains(&ev.position)
+            && self.reports_mouse(false)
+        {
+            // Any-event mode (some TUIs show hover); the encoder drops it
+            // in the other modes.
+            self.send_mouse(MouseAction::Motion, None, ev.position, &ev.modifiers);
+        }
         if ev.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -496,14 +605,22 @@ impl TerminalView {
                     self.has_selection = true;
                 }
             }
-            None => {}
+            Some(Drag::Reporting(_)) | None => {}
         }
     }
 
-    fn on_window_mouse_up(&mut self, _ev: &MouseUpEvent, cx: &mut Context<Self>) {
+    fn on_window_mouse_up(&mut self, ev: &MouseUpEvent, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else {
             return;
         };
+        if let Drag::Reporting(b) = drag {
+            self.send_mouse(MouseAction::Release, Some(b), ev.position, &ev.modifiers);
+            return;
+        }
+        if ev.button != MouseButton::Left {
+            self.drag = Some(drag);
+            return;
+        }
         if drag == Drag::Selecting
             && self.has_selection
             && self.config.terminal.copy_on_select
@@ -524,6 +641,17 @@ impl TerminalView {
         }
         self.scroll_accum -= lines;
         let lines = lines as i32;
+        if self.reports_mouse(ev.modifiers.shift) {
+            let b = if lines > 0 {
+                VtButton::WheelUp
+            } else {
+                VtButton::WheelDown
+            };
+            for _ in 0..lines.unsigned_abs().min(10) {
+                self.send_mouse(MouseAction::Press, Some(b), ev.position, &ev.modifiers);
+            }
+            return;
+        }
         let snap = self.snapshot.as_ref();
         if snap.is_some_and(|s| s.alt_screen) {
             // Full-screen programs (less, man, vim) scroll with arrow keys.
@@ -982,6 +1110,21 @@ impl TerminalView {
         self.sync_editor(cx);
         if let Some(t) = step.strip_prefix("type:") {
             self.insert_text(t, cx);
+        } else if let Some((c, r)) = step.strip_prefix("click:").and_then(|t| t.split_once(',')) {
+            // Scripted click at a cell, for programs that read the mouse.
+            if self.reports_mouse(false) {
+                for action in [MouseAction::Press, MouseAction::Release] {
+                    self.session.mouse(MouseInput {
+                        action,
+                        button: Some(VtButton::Left),
+                        col: c.parse().unwrap_or(0),
+                        row: r.parse().unwrap_or(0),
+                        shift: false,
+                        alt: false,
+                        ctrl: false,
+                    });
+                }
+            }
         } else if step == "key:select-last" {
             self.selected_block = self
                 .command_blocks()
@@ -1737,6 +1880,7 @@ impl TerminalView {
     }
 
     fn insert_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.typed_at = std::time::Instant::now();
         self.pull_snapshot();
         self.sync_editor(cx);
         if let Some(f) = self.find.as_mut() {
@@ -2127,6 +2271,7 @@ impl Render for TerminalView {
         let line_height = self.config.font.line_height;
         let padding = self.config.window.padding;
         let focused = self.focus.is_focused(window);
+        let cursor_on = !focused || !self.config.cursor.blink || blink_on(self.typed_at.elapsed());
         let focus = self.focus.clone();
         let cursor_override = match self.config.cursor.shape {
             coral_config::CursorShape::Block => None,
@@ -2203,7 +2348,7 @@ impl Render for TerminalView {
                 });
                 let up_view = entity.clone();
                 window.on_mouse_event(move |ev: &MouseUpEvent, phase, _window, cx| {
-                    if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
+                    if phase == DispatchPhase::Bubble {
                         up_view.update(cx, |v, cx| v.on_window_mouse_up(ev, cx));
                     }
                 });
@@ -2213,6 +2358,7 @@ impl Render for TerminalView {
                     matches: &matches,
                     current,
                     focused,
+                    cursor_on,
                     cursor_shape_override: cursor_override,
                     preedit: preedit.as_deref(),
                     show_scrollbar,
@@ -2270,6 +2416,8 @@ impl Render for TerminalView {
                     .when(self.dim, |d| d.opacity(0.62))
                     .bg(rgba(ui.bg_base, 0.0))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::on_other_mouse_down))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_other_mouse_down))
                     .on_scroll(cx.listener(Self::on_scroll))
                     .child(grid)
                     .children(card)
@@ -2444,7 +2592,16 @@ pub fn clock(unix: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, file_url_path, group_thousands, short_duration};
+    use super::{Duration, blink_on, file_url_path, group_thousands, short_duration};
+
+    #[test]
+    fn blink_stays_on_while_typing() {
+        assert!(blink_on(Duration::from_millis(0)));
+        assert!(blink_on(Duration::from_millis(500)));
+        assert!(!blink_on(Duration::from_millis(600)));
+        assert!(blink_on(Duration::from_millis(1100)));
+        assert!(!blink_on(Duration::from_millis(1600)));
+    }
 
     #[test]
     fn file_urls_become_paths() {

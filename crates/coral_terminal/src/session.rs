@@ -19,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use coral_theme::TerminalColors;
-use coral_vt::{GridSnapshot, ScreenPoint, SelectUnit, Vt};
+use coral_vt::{GridSnapshot, MouseInput, ScreenPoint, SelectUnit, Vt};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 /// Snapshots are published at most this often (≈120 Hz).
@@ -79,6 +79,7 @@ enum Msg {
     SetColors(Box<TerminalColors>),
     CopySelection(Sender<Option<String>>),
     ScreenLines(Sender<Vec<String>>),
+    Mouse(MouseInput),
 }
 
 /// Handle the UI keeps for one terminal.
@@ -177,6 +178,7 @@ impl Session {
 
         // VT thread: the Vt is created and lives here.
         let vt_writer = writer.clone();
+        let mouse_writer = writer.clone();
         let vt_latest = latest.clone();
         let vt_exited = exited.clone();
         thread::Builder::new().name("vt".into()).spawn(move || {
@@ -193,7 +195,7 @@ impl Session {
                     }
                 }),
             );
-            vt_loop(vt, rx, master, vt_latest, vt_exited, on_frame);
+            vt_loop(vt, rx, master, vt_latest, vt_exited, on_frame, mouse_writer);
         })?;
 
         Ok(Self {
@@ -274,6 +276,11 @@ impl Session {
         self.send(Msg::SelectExtend(p));
     }
 
+    /// Sends a mouse event to the program, if it asked for mouse reports.
+    pub fn mouse(&self, m: MouseInput) {
+        self.send(Msg::Mouse(m));
+    }
+
     pub fn select_all(&self) {
         self.send(Msg::SelectAll);
     }
@@ -330,6 +337,7 @@ fn vt_loop(
     latest: Arc<Mutex<Option<GridSnapshot>>>,
     exited: Arc<AtomicBool>,
     on_frame: impl Fn(),
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
 ) {
     let mut dirty = true;
     let mut last_publish = Instant::now() - FRAME_INTERVAL;
@@ -381,6 +389,16 @@ fn vt_loop(
                 }
                 Msg::ScreenLines(reply) => {
                     let _ = reply.send(vt.screen_lines());
+                    continue;
+                }
+                Msg::Mouse(m) => {
+                    let bytes = vt.mouse_report(&m);
+                    if !bytes.is_empty()
+                        && let Ok(mut w) = writer.lock()
+                    {
+                        let _ = w.write_all(&bytes);
+                        let _ = w.flush();
+                    }
                     continue;
                 }
             }

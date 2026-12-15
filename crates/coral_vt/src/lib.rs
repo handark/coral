@@ -11,8 +11,10 @@
 mod blocks;
 mod grid;
 pub mod marks;
+mod mouse;
 mod vt;
 
 pub use blocks::BlockInfo;
 pub use grid::{Cell, CellFlags, CursorShape, GridSnapshot, ScreenPoint, ShellInfo};
+pub use mouse::{MouseAction, MouseButton, MouseInput};
 pub use vt::{PtyWriter, SelectUnit, Vt, scrollback_bytes};

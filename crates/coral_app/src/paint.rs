@@ -101,11 +101,24 @@ pub fn scrollbar_for(
     Some(Scrollbar { track, thumb })
 }
 
+/// Bundled font with the Nerd Font icons (Private Use Area).
+pub const ICON_FONT: &str = "Symbols Nerd Font Mono";
+
+/// Cell text drawn with [`ICON_FONT`]: Nerd Font and powerline glyphs live
+/// in Unicode's Private Use Areas, which normal fonts leave empty.
+pub fn is_icon(text: &str) -> bool {
+    text.chars().next().is_some_and(
+        |c| matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD),
+    )
+}
+
 /// Everything drawn on top of the cells.
 pub struct Overlays<'a> {
     pub matches: &'a [Match],
     pub current: Option<Match>,
     pub focused: bool,
+    /// Off during the dark half of a blink.
+    pub cursor_on: bool,
     pub cursor_shape_override: Option<CursorShape>,
     pub preedit: Option<&'a str>,
     pub show_scrollbar: bool,
@@ -226,6 +239,7 @@ pub fn paint_grid(
             }
             let start = x;
             let fg = fg_of(x);
+            let symbols = is_icon(&cell.text);
             let mut text = String::new();
             if cell.flags.wide {
                 text.push_str(&cell.text);
@@ -238,7 +252,12 @@ pub fn paint_grid(
                         && c.flags.underline == cell.flags.underline
                         && c.flags.strikethrough == cell.flags.strikethrough
                         && c.flags.dim == cell.flags.dim;
-                    if c.flags.wide || c.flags.spacer || fg_of(x) != fg || !same_style {
+                    if c.flags.wide
+                        || c.flags.spacer
+                        || fg_of(x) != fg
+                        || !same_style
+                        || is_icon(&c.text) != symbols
+                    {
                         break;
                     }
                     text.push_str(if c.text.is_empty() { " " } else { &c.text });
@@ -246,6 +265,9 @@ pub fn paint_grid(
                 }
             }
             let mut run_font = font.clone();
+            if symbols {
+                run_font.family = ICON_FONT.into();
+            }
             if cell.flags.bold {
                 run_font.weight = FontWeight::BOLD;
             }
@@ -350,6 +372,9 @@ fn paint_cursor(
     }
 
     let bounds = layout.cell_bounds(cx_, cy, width);
+    if !ov.cursor_on {
+        return;
+    }
     if !ov.focused {
         window.paint_quad(gpui::outline(bounds, accent, gpui::BorderStyle::Solid));
         return;
@@ -674,9 +699,23 @@ fn paint_editor(
         return;
     }
     let bar = Bounds::new(o, size(px(2.0), layout.cell_h));
-    if ov.focused {
+    if ov.focused && ov.cursor_on {
         window.paint_quad(fill(bar, rgb(theme.terminal.cursor)));
-    } else {
+    } else if !ov.focused {
         window.paint_quad(fill(bar, rgba(theme.terminal.cursor, 0.4)));
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    #[test]
+    fn nerd_font_glyphs_use_the_icon_font() {
+        assert!(super::is_icon("\u{e0a0}")); // powerline branch
+        assert!(super::is_icon("\u{f418}")); // nf-oct-git_branch
+        assert!(super::is_icon("\u{f0001}"));
+        assert!(!super::is_icon("a"));
+        assert!(!super::is_icon("ñ"));
+        assert!(!super::is_icon("📦"));
+        assert!(!super::is_icon(""));
     }
 }

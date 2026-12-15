@@ -14,6 +14,7 @@ use libghostty_vt::{RenderState, Terminal, TerminalOptions};
 use crate::blocks::Blocks;
 use crate::grid::{Cell, CellFlags, CursorShape, GridSnapshot, ScreenPoint};
 use crate::marks::MarkScanner;
+use crate::mouse::{MouseInput, MouseReporter};
 
 /// Bytes the terminal wants written back to the PTY (device reports, etc.).
 pub type PtyWriter = Box<dyn FnMut(&[u8]) + Send>;
@@ -45,6 +46,7 @@ pub struct Vt {
     /// Bumped whenever rows may move (output, resize, clear).
     epoch: u64,
     shell: std::sync::Arc<crate::grid::ShellInfo>,
+    mouse: Option<MouseReporter>,
 }
 
 fn to_rgb(c: RgbColor) -> Rgb {
@@ -100,6 +102,7 @@ impl Vt {
             blocks: Blocks::default(),
             epoch: 0,
             shell: Default::default(),
+            mouse: MouseReporter::new(),
         };
         vt.set_colors(colors);
         vt
@@ -183,6 +186,15 @@ impl Vt {
     }
 
     /// Clears the screen and history, like ⌘K.
+    /// Encodes a mouse event for the running program, in the protocol and
+    /// mode it asked for. Empty when it did not ask for this kind of event.
+    pub fn mouse_report(&mut self, m: &MouseInput) -> Vec<u8> {
+        match self.mouse.as_mut() {
+            Some(r) => r.report(&self.term, m),
+            None => Vec::new(),
+        }
+    }
+
     pub fn clear_history(&mut self) {
         // ED 3 clears scrollback; ED 2 + home clears the screen.
         self.term.vt_write(b"\x1b[H\x1b[2J\x1b[3J");
@@ -479,6 +491,53 @@ mod tests {
 
     fn vt(cols: u16, rows: u16) -> Vt {
         Vt::new(cols, rows, 1000, &CORAL_DARK.terminal, Box::new(|_| {}))
+    }
+
+    #[test]
+    fn mouse_reports_follow_the_program_mode() {
+        use crate::{MouseAction as A, MouseButton as B, MouseInput};
+        let ev = |action, button, col, row| MouseInput {
+            action,
+            button,
+            col,
+            row,
+            shift: false,
+            alt: false,
+            ctrl: false,
+        };
+        let mut t = vt(80, 24);
+        // Nothing asked: nothing sent.
+        assert!(
+            t.mouse_report(&ev(A::Press, Some(B::Left), 2, 3))
+                .is_empty()
+        );
+        // vim: normal tracking with SGR coordinates (1-based).
+        t.feed(b"\x1b[?1000h\x1b[?1006h");
+        assert_eq!(
+            t.mouse_report(&ev(A::Press, Some(B::Left), 2, 3)),
+            b"\x1b[<0;3;4M"
+        );
+        assert_eq!(
+            t.mouse_report(&ev(A::Release, Some(B::Left), 2, 3)),
+            b"\x1b[<0;3;4m"
+        );
+        assert_eq!(
+            t.mouse_report(&ev(A::Press, Some(B::WheelDown), 10, 5)),
+            b"\x1b[<65;11;6M"
+        );
+        // Motion only counts in button-event mode while a button is held.
+        assert!(t.mouse_report(&ev(A::Motion, None, 4, 4)).is_empty());
+        t.feed(b"\x1b[?1002h");
+        t.mouse_report(&ev(A::Press, Some(B::Left), 1, 1));
+        assert_eq!(
+            t.mouse_report(&ev(A::Motion, Some(B::Left), 5, 1)),
+            b"\x1b[<32;6;2M"
+        );
+        t.feed(b"\x1b[?1002l\x1b[?1000l");
+        assert!(
+            t.mouse_report(&ev(A::Press, Some(B::Left), 2, 3))
+                .is_empty()
+        );
     }
 
     #[test]

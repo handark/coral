@@ -115,6 +115,12 @@ fn main() {
     history::init();
 
     gpui_platform::application().run(move |cx: &mut App| {
+        // Icons used by p10k, starship and friends (powerline, git branch…)
+        // so they show without installing a Nerd Font.
+        // The bundled copy maps a-z to a glyph: GPUI skips fonts without 'm'.
+        let _ = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
+            include_bytes!("../assets/fonts/SymbolsNerdFontMono-Regular.ttf").as_slice(),
+        )]);
         act::bind_keys(cx);
         cx.set_menus(act::menus());
         cx.on_action(|_: &act::Quit, cx| cx.quit());
@@ -223,7 +229,10 @@ fn main() {
                         let Some(w) = workspaces(cx).into_iter().next() else {
                             return;
                         };
-                        if name.starts_with("type:") || name.starts_with("key:") {
+                        if name.starts_with("type:")
+                            || name.starts_with("key:")
+                            || name.starts_with("click:")
+                        {
                             let _ = w.update(cx, |ws, window, cx| {
                                 ws.demo_step(&name, cx);
                                 window.refresh();
