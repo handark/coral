@@ -16,19 +16,49 @@ pub enum PaletteEvent {
 }
 
 struct Command {
-    name: &'static str,
-    keys: &'static str,
-    action: fn() -> Box<dyn Action>,
+    name: SharedString,
+    /// The shortcut, or for an ssh host its address.
+    keys: SharedString,
+    action: Box<dyn Fn() -> Box<dyn Action>>,
 }
 
 macro_rules! cmd {
     ($name:literal, $keys:literal, $action:expr) => {
         Command {
-            name: $name,
-            keys: $keys,
-            action: || Box::new($action),
+            name: $name.into(),
+            keys: $keys.into(),
+            action: Box::new(|| Box::new($action)),
         }
     };
+}
+
+/// «Conectar por SSH a …» for each host in `~/.ssh/config`
+/// (`CORAL_SSH_CONFIG` names another file).
+fn ssh_commands() -> Vec<Command> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let custom = std::env::var_os("CORAL_SSH_CONFIG").map(std::path::PathBuf::from);
+    let file = custom.clone().unwrap_or_else(|| home.join(".ssh/config"));
+    let mut seen = std::collections::HashSet::new();
+    coral_editor::complete::config_hosts(&file, &home)
+        .into_iter()
+        .filter(|h| seen.insert(h.label.clone()))
+        .map(|h| {
+            let mut args = coral_editor::complete::escape(&h.label);
+            if let Some(f) = &custom {
+                args = format!(
+                    "-F {} {args}",
+                    coral_editor::complete::escape(&f.to_string_lossy())
+                );
+            }
+            Command {
+                name: format!("Conectar por SSH a {}", h.label).into(),
+                keys: h.detail.into(),
+                action: Box::new(move || Box::new(act::ConnectSsh { args: args.clone() })),
+            }
+        })
+        .collect()
 }
 
 fn commands() -> Vec<Command> {
@@ -148,7 +178,7 @@ impl Palette {
             focus,
             query: String::new(),
             selected: 0,
-            commands: commands(),
+            commands: commands().into_iter().chain(ssh_commands()).collect(),
         }
     }
 
@@ -157,12 +187,26 @@ impl Palette {
             .commands
             .iter()
             .enumerate()
-            .filter_map(|(i, c)| score(c.name, &self.query).map(|s| (i, s)))
+            .filter_map(|(i, c)| score(&c.name, &self.query).map(|s| (i, s)))
             .collect();
         if !self.query.trim().is_empty() {
             m.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         }
         m.into_iter().map(|(i, _)| i).collect()
+    }
+
+    /// Scripted demos: type into the search field.
+    pub fn demo_type(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.query.push_str(text);
+        self.selected = 0;
+        cx.notify();
+    }
+
+    /// Scripted demos: run the highlighted command.
+    pub fn demo_enter(&mut self, cx: &mut Context<Self>) {
+        if let Some(&i) = self.matches().get(self.selected) {
+            self.run(i, cx);
+        }
     }
 
     fn run(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -245,7 +289,7 @@ impl Render for Palette {
                     })
                     .when(on, |d| d.bg(rgb(ui.accent_bg)))
                     .when(!on, |d| d.hover(|s| s.bg(rgba(ui.bg_surface, 0.8))))
-                    .child(c.name)
+                    .child(c.name.clone())
                     .when(!c.keys.is_empty(), |d| {
                         d.child(
                             div()
@@ -256,7 +300,7 @@ impl Render for Palette {
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(ui.text_muted))
-                                .child(c.keys),
+                                .child(c.keys.clone()),
                         )
                     })
                     .on_click(cx.listener(move |p, _, _, cx| p.run(i, cx))),
@@ -347,7 +391,7 @@ mod tests {
     #[test]
     fn commands_have_unique_names_and_most_have_keys() {
         let list = commands();
-        let mut names: Vec<_> = list.iter().map(|c| c.name).collect();
+        let mut names: Vec<_> = list.iter().map(|c| c.name.clone()).collect();
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), list.len());

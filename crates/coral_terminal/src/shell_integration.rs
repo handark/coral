@@ -12,6 +12,9 @@ use crate::SessionOptions;
 
 const ZSHENV: &str = include_str!("../shell/zsh/.zshenv");
 const ZSH_SCRIPT: &str = include_str!("../shell/zsh/coral-integration.zsh");
+const BASH_SCRIPT: &str = include_str!("../shell/bash/coral-integration.bash");
+const BASH_RC: &str = include_str!("../shell/bash/rc.bash");
+const SSH_BOOTSTRAP: &str = include_str!("../shell/ssh/bootstrap.sh");
 
 /// The shells we can integrate with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +61,7 @@ pub fn apply(opts: &mut SessionOptions, dir: &Path) -> io::Result<bool> {
     write_if_changed(&zdir.join(".zshenv"), ZSHENV)?;
     let script = zdir.join("coral-integration.zsh");
     write_if_changed(&script, ZSH_SCRIPT)?;
+    write_if_changed(&zdir.join("ssh-bootstrap.sh"), &ssh_command())?;
 
     // The user's ZDOTDIR: one already set in `opts.env`, else ours.
     let user = match opts.env.iter().position(|(k, _)| k == "ZDOTDIR") {
@@ -76,6 +80,41 @@ pub fn apply(opts: &mut SessionOptions, dir: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// What the zsh `ssh` wrapper sends as the remote command. The remote login
+/// shell may be anything (even fish), so it only runs `sh -c '<script>'`;
+/// the scripts go inside in base64, which has no quotes to escape.
+pub fn ssh_command() -> String {
+    let script = SSH_BOOTSTRAP
+        .replace("@ZSHENV@", &base64(ZSHENV.as_bytes()))
+        .replace("@ZSH@", &base64(ZSH_SCRIPT.as_bytes()))
+        .replace("@BASH@", &base64(BASH_SCRIPT.as_bytes()))
+        .replace("@RC@", &base64(BASH_RC.as_bytes()));
+    debug_assert!(
+        !script.contains('\''),
+        "bootstrap must not hold single quotes"
+    );
+    format!("exec sh -c '{script}'")
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ABC[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,6 +125,23 @@ mod tests {
         assert_eq!(detect("/opt/homebrew/bin/zsh"), Some(Shell::Zsh));
         assert_eq!(detect("-zsh"), Some(Shell::Zsh));
         assert_eq!(detect("/bin/bash"), None);
+    }
+
+    #[test]
+    fn base64_matches_the_standard() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn ssh_command_is_one_quoted_sh_script() {
+        let cmd = ssh_command();
+        assert!(cmd.starts_with("exec sh -c '") && cmd.ends_with('\''));
+        assert_eq!(cmd.matches('\'').count(), 2);
+        assert!(!cmd.contains('@'), "every payload was filled in");
     }
 
     #[test]

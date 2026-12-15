@@ -47,6 +47,9 @@ pub struct Vt {
     epoch: u64,
     shell: std::sync::Arc<crate::grid::ShellInfo>,
     mouse: Option<MouseReporter>,
+    /// The local shell's PATH and names, kept while an ssh session's shell
+    /// is the one talking.
+    local_shell: Option<(Option<String>, Vec<String>)>,
 }
 
 fn to_rgb(c: RgbColor) -> Rgb {
@@ -103,6 +106,7 @@ impl Vt {
             epoch: 0,
             shell: Default::default(),
             mouse: MouseReporter::new(),
+            local_shell: None,
         };
         vt.set_colors(colors);
         vt
@@ -157,6 +161,23 @@ impl Vt {
                 match key.as_str() {
                     "path" => info.path = Some(value.clone()),
                     "names" => info.names = value.split(' ').map(str::to_owned).collect(),
+                    "remote" => {
+                        let remote = Some(value.clone()).filter(|v| !v.is_empty());
+                        if remote != info.remote {
+                            // Keep the local shell's commands for when the
+                            // ssh session ends: it only resends them when
+                            // they change.
+                            if info.remote.is_none() {
+                                self.local_shell = Some((info.path.clone(), info.names.clone()));
+                            } else if remote.is_none()
+                                && let Some((path, names)) = self.local_shell.take()
+                            {
+                                info.path = path;
+                                info.names = names;
+                            }
+                            info.remote = remote;
+                        }
+                    }
                     _ => {}
                 }
                 if info != *self.shell {
@@ -491,6 +512,32 @@ mod tests {
 
     fn vt(cols: u16, rows: u16) -> Vt {
         Vt::new(cols, rows, 1000, &CORAL_DARK.terminal, Box::new(|_| {}))
+    }
+
+    #[test]
+    fn local_commands_come_back_after_ssh() {
+        let mut v = vt(40, 10);
+        let meta = |k: &str, val: &str| format!("\x1b]7777;{k}={val}\x07");
+        v.feed(meta("path", "/usr/bin").as_bytes());
+        v.feed(meta("names", "gst ll").as_bytes());
+        v.feed(meta("remote", "").as_bytes());
+        let local = v.snapshot().shell;
+        assert_eq!(local.remote, None);
+
+        v.feed(meta("remote", "ana@srv").as_bytes());
+        v.feed(meta("path", "/bin").as_bytes());
+        v.feed(meta("names", "la").as_bytes());
+        let remote = v.snapshot().shell;
+        assert_eq!(remote.remote.as_deref(), Some("ana@srv"));
+        assert_eq!(remote.names, ["la"]);
+
+        // The local shell does not resend unchanged names: they come back.
+        v.feed(meta("remote", "").as_bytes());
+        let back = v.snapshot().shell;
+        assert_eq!(back.remote, None);
+        assert_eq!(back.names, ["gst", "ll"]);
+        assert_eq!(back.path.as_deref(), Some("/usr/bin"));
+        assert!(back.generation > remote.generation);
     }
 
     #[test]

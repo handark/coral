@@ -37,6 +37,22 @@ mod assist;
 /// Half a blink: on for this long, then off for as long.
 const BLINK: Duration = Duration::from_millis(530);
 
+/// `/home/ana/src` → `~/src` for a remote home we can only guess from the
+/// path (`/home/<user>`, `/Users/<user>`, `/root`).
+fn remote_tildify(dir: &str) -> String {
+    let parts: Vec<&str> = dir.splitn(4, '/').collect();
+    let home_len = match parts.as_slice() {
+        ["", "root", ..] => 5,
+        ["", "home" | "Users", user, ..] if !user.is_empty() => 2 + parts[1].len() + user.len(),
+        _ => return dir.to_owned(),
+    };
+    match dir.get(home_len..) {
+        Some("") => "~".into(),
+        Some(rest) if rest.starts_with('/') => format!("~{rest}"),
+        _ => dir.to_owned(),
+    }
+}
+
 /// Whether a blinking cursor shows now. It stays on for a moment after a
 /// key press so it is easy to find while typing.
 fn blink_on(since_typed: Duration) -> bool {
@@ -78,6 +94,8 @@ struct FindState {
 #[derive(Clone, Debug, Default)]
 pub struct TabInfo {
     pub title: SharedString,
+    /// The shell at the prompt is on another machine (ssh).
+    pub remote: bool,
     pub subtitle: SharedString,
     pub process: SharedString,
     pub running: bool,
@@ -169,6 +187,9 @@ impl TerminalView {
             let dir = coral_terminal::shell_integration::default_dir();
             if let Err(e) = coral_terminal::shell_integration::apply(&mut opts, &dir) {
                 eprintln!("coral: sin integración con el shell: {e}");
+            }
+            if !config.terminal.ssh_integration {
+                opts.env.push(("CORAL_SSH".into(), "0".into()));
             }
         }
         let start_dir = opts
@@ -292,20 +313,51 @@ impl TerminalView {
         } else {
             path
         };
+        // Over ssh the local process is always `ssh`: name the host, and
+        // count as running only while a remote command runs.
+        let remote = snap.and_then(|s| s.shell.remote.clone());
+        let mut process_name = name.clone();
+        let mut branch = self.branch.clone().map(Into::into);
+        let (title, subtitle, running, running_for) = match (&remote, &self.editor.remote) {
+            (Some(host), Some((_, dir))) => {
+                let at_prompt = self.editing();
+                let dir = remote_tildify(dir);
+                let sub = if at_prompt {
+                    dir
+                } else {
+                    let cmd = snap
+                        .and_then(|s| s.blocks.last())
+                        .map(|b| b.command.split_whitespace().next().unwrap_or("").to_owned())
+                        .unwrap_or_default();
+                    process_name = cmd.clone();
+                    format!("{cmd} · {dir}")
+                };
+                // The branch would be the local folder's.
+                branch = None;
+                (host.clone(), sub, !at_prompt, None)
+            }
+            _ => (
+                title,
+                subtitle,
+                running,
+                self.running_since.map(|t| t.elapsed()),
+            ),
+        };
         TabInfo {
             title: title.into(),
             subtitle: subtitle.into(),
-            process: if name.is_empty() {
+            remote: remote.is_some(),
+            process: if process_name.is_empty() {
                 "zsh".into()
             } else {
-                name.into()
+                process_name.into()
             },
             running,
             cols: snap.map_or(0, |s| s.cols),
             rows: snap.map_or(0, |s| s.rows),
             searching_lines: self.find.as_ref().map(|f| f.lines.len()),
-            branch: self.branch.clone().map(Into::into),
-            running_for: self.running_since.map(|t| t.elapsed()),
+            branch,
+            running_for,
             last_exit: snap.and_then(|s| {
                 s.blocks
                     .iter()
@@ -929,17 +981,34 @@ impl TerminalView {
         let Some(snap) = self.snapshot.clone() else {
             return;
         };
-        if let Some(cwd) = snap.blocks.last().and_then(|b| b.cwd.as_deref()) {
-            let dir = std::path::PathBuf::from(file_url_path(cwd));
-            if dir != self.editor.cwd && dir.is_dir() {
-                self.editor.cwd = dir;
+        let shell = snap.shell.clone();
+        let cwd = snap.blocks.last().and_then(|b| b.cwd.as_deref());
+        if let Some(host) = shell.remote.clone() {
+            let dir = cwd.map(file_url_path).unwrap_or_default();
+            let remote = Some((host, dir));
+            if self.editor.remote != remote {
+                self.editor.remote = remote;
+                self.editor.next = None;
+            }
+        } else {
+            if self.editor.remote.take().is_some() {
+                self.editor.next = None;
+            }
+            if let Some(cwd) = cwd {
+                let dir = std::path::PathBuf::from(file_url_path(cwd));
+                if dir != self.editor.cwd && dir.is_dir() {
+                    self.editor.cwd = dir;
+                }
             }
         }
-        let shell = snap.shell.clone();
         if shell.generation > 0 && self.editor.wants_commands(shell.generation) {
             self.editor.commands_generation = shell.generation;
             let task = cx.background_spawn(async move {
-                crate::prompt::build_commands(shell.path.as_deref(), &shell.names)
+                crate::prompt::build_commands(
+                    shell.path.as_deref(),
+                    &shell.names,
+                    shell.remote.is_some(),
+                )
             });
             self._commands_task = Some(cx.spawn(async move |this, cx| {
                 let set = task.await;
@@ -2161,6 +2230,9 @@ impl TerminalView {
             .text_size(px(12.0))
             .text_color(rgb(ui.text_muted))
             .overflow_hidden()
+            .when(info.remote, |d| {
+                d.child(chip(info.title.clone(), THEME.terminal.ansi[6]))
+            })
             .child(
                 div()
                     .min_w_0()
@@ -2169,7 +2241,10 @@ impl TerminalView {
                     .whitespace_nowrap()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(ui.text_body))
-                    .child(self.cwd_label()),
+                    .child(match &self.editor.remote {
+                        Some((_, dir)) if info.remote => remote_tildify(dir),
+                        _ => self.cwd_label(),
+                    }),
             )
             .when_some(info.branch.clone(), |d, branch| {
                 d.child(chip(branch, THEME.terminal.ansi[5]))
@@ -2611,6 +2686,18 @@ pub fn clock(unix: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Duration, blink_on, file_url_path, group_thousands, short_duration};
+
+    #[test]
+    fn remote_home_reads_as_tilde() {
+        use super::remote_tildify as t;
+        assert_eq!(t("/home/ana"), "~");
+        assert_eq!(t("/home/ana/src/app"), "~/src/app");
+        assert_eq!(t("/root/x"), "~/x");
+        assert_eq!(t("/Users/jo"), "~");
+        assert_eq!(t("/var/log"), "/var/log");
+        assert_eq!(t("/home"), "/home");
+        assert_eq!(t("/rootfs"), "/rootfs");
+    }
 
     #[test]
     fn blink_stays_on_while_typing() {

@@ -124,13 +124,23 @@ impl Workspace {
     fn open_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = crate::ensure_config_file();
         let dir = path.parent().map(PathBuf::from);
-        self.add_tab(dir, window, cx);
+        self.open_tab_running(dir, config_editor_command(&path), window, cx);
+    }
+
+    /// A new tab that runs `command` as soon as its shell is ready.
+    fn open_tab_running(
+        &mut self,
+        cwd: Option<PathBuf>,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_tab(cwd, window, cx);
         if let Some(view) = self
             .tabs
             .get(self.active)
             .and_then(|t| self.panes.get(&t.focused))
         {
-            let command = config_editor_command(&path);
             view.view.update(cx, |v, _| v.run_when_ready(command));
         }
         self.focus_active(window, cx);
@@ -309,6 +319,15 @@ impl Workspace {
 
     /// A scripted keyboard step in the focused pane (see `demo_step`).
     pub fn demo_step(&self, step: &str, cx: &mut Context<Self>) {
+        // `type:` while the palette is open goes to its search field.
+        if let (Some(p), Some(text)) = (&self.palette, step.strip_prefix("type:")) {
+            p.update(cx, |p, cx| p.demo_type(text, cx));
+            return;
+        }
+        if let (Some(p), Some("enter")) = (&self.palette, step.strip_prefix("key:")) {
+            p.update(cx, |p, cx| p.demo_enter(cx));
+            return;
+        }
         if let Some(v) = self.focused_view() {
             v.update(cx, |t, cx| t.demo_step(step, cx));
         }
@@ -472,6 +491,8 @@ impl Workspace {
                 }
             } else if let Some(code) = info.last_exit.filter(|c| *c != 0) {
                 format!("falló · código {code}").into()
+            } else if info.remote {
+                format!("ssh · {}", info.subtitle).into()
             } else {
                 match &info.branch {
                     Some(b) => format!("{b} · {}", info.subtitle).into(),
@@ -679,6 +700,7 @@ impl Workspace {
                 }
                 s.into()
             }
+            (None, None) if info.remote => format!("ssh · {}", info.title).into(),
             (None, None) => info.process.clone(),
         };
         let block_hints = info.searching_lines.is_none() && info.selected_block.is_some();
@@ -856,6 +878,9 @@ impl Render for Workspace {
             .text_color(rgb(ui.text_primary))
             .on_action(cx.listener(|ws, _: &act::OpenConfig, window, cx| {
                 ws.open_config(window, cx);
+            }))
+            .on_action(cx.listener(|ws, a: &act::ConnectSsh, window, cx| {
+                ws.open_tab_running(None, format!("ssh {}", a.args), window, cx);
             }))
             .on_action(cx.listener(|ws, _: &act::NewTab, window, cx| {
                 let cwd = ws.focused_cwd(cx);

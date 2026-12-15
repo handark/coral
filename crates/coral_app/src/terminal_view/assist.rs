@@ -93,6 +93,13 @@ impl TerminalView {
             .into_iter()
             .rev()
             .collect();
+        if let Some((host, dir)) = &self.editor.remote {
+            return coral_ai::Context {
+                cwd: format!("{host}:{dir} (por ssh)"),
+                project: None,
+                recent_commands: recent,
+            };
+        }
         coral_ai::Context {
             cwd: tildify(&self.editor.cwd),
             project: self.assist.project.as_ref().map(|p| p.2.clone()),
@@ -103,7 +110,8 @@ impl TerminalView {
     /// Called on every render: follows folder changes and finished
     /// commands.
     pub(super) fn assist_tick(&mut self, cx: &mut Context<Self>) {
-        if !self.editing() {
+        // Over ssh the folder and the project are on the other machine.
+        if !self.editing() || self.editor.remote.is_some() {
             return;
         }
         if self.assist.watched_dir.as_deref() != Some(self.editor.cwd.as_path()) {
@@ -630,6 +638,7 @@ impl TerminalView {
 
     fn assist_hidden(&self) -> bool {
         !self.editing()
+            || self.editor.remote.is_some()
             || self.find.is_some()
             || self.history_panel.is_some()
             || self.editor.menu.is_some()

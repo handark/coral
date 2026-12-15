@@ -103,6 +103,8 @@ pub struct GridSnapshot {
 pub struct ShellInfo {
     pub path: Option<String>,
     pub names: Vec<String>,
+    /// `user@host` while the prompt comes from a shell reached over ssh.
+    pub remote: Option<String>,
     /// Bumped on every change.
     pub generation: u64,
 }

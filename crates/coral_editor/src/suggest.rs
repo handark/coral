@@ -43,6 +43,19 @@ fn changes_dir(word: &str) -> bool {
 
 /// Every `cd` in `command` goes to a folder that exists, following earlier
 /// `cd`s in the same line (`cd a && cd b`).
+/// For a shell on another machine: the newest command that worked and
+/// starts with what is typed. Folders cannot be checked from here.
+pub fn suggest_plain(typed: &str, history: &[Past]) -> Option<String> {
+    if typed.trim().is_empty() || typed.contains('\n') {
+        return None;
+    }
+    history
+        .iter()
+        .filter(|p| p.command.starts_with(typed) && p.command.len() > typed.len())
+        .find(|p| p.exit.is_none_or(|e| e == 0))
+        .map(|p| p.command.clone())
+}
+
 fn folders_exist(command: &str, cwd: &Path) -> bool {
     let mut dir = cwd.to_path_buf();
     for part in command.split(['&', '|', ';']) {
@@ -120,6 +133,16 @@ mod tests {
             cwd: Some(cwd.into()),
             exit: Some(exit),
         }
+    }
+
+    #[test]
+    fn plain_suggestion_skips_failures_and_folders() {
+        let h = vec![
+            past("git push --force", "/a", 1),
+            past("git pull", "/nowhere/at/all", 0),
+        ];
+        assert_eq!(suggest_plain("git p", &h).as_deref(), Some("git pull"));
+        assert_eq!(suggest_plain("", &h), None);
     }
 
     #[test]

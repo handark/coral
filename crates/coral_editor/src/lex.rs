@@ -54,6 +54,8 @@ pub struct Lexed {
 #[derive(Clone, Debug, Default)]
 pub struct CommandSet {
     names: HashSet<String>,
+    /// The shell runs on another machine (ssh): paths are not on this disk.
+    remote: bool,
 }
 
 pub const KEYWORDS: &[&str] = &[
@@ -144,7 +146,23 @@ impl CommandSet {
         if !names.is_empty() {
             names.extend(BUILTINS.iter().map(|s| s.to_string()));
         }
-        Self { names }
+        Self {
+            names,
+            remote: false,
+        }
+    }
+
+    /// The commands of a shell on another machine: paths typed there are
+    /// never checked against this disk.
+    pub fn remote(names: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            remote: true,
+            ..Self::new(names)
+        }
+    }
+
+    pub fn is_remote(&self) -> bool {
+        self.remote
     }
 
     /// Executables in every PATH folder.
@@ -184,6 +202,9 @@ impl CommandSet {
             return None;
         }
         if word.contains('/') {
+            if self.remote {
+                return None;
+            }
             let p = expand_tilde(word);
             let p = if p.is_absolute() { p } else { cwd.join(p) };
             return Some(p.exists());
@@ -542,6 +563,17 @@ fn var_end(text: &str, i: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_paths_are_never_checked_here() {
+        let local = CommandSet::new(["ls".into()]);
+        let remote = CommandSet::remote(["ls".into()]);
+        let cwd = Path::new("/");
+        assert_eq!(local.knows("/no/such/tool", cwd), Some(false));
+        assert_eq!(remote.knows("/no/such/tool", cwd), None);
+        assert_eq!(remote.knows("ls", cwd), Some(true));
+        assert_eq!(remote.knows("nope", cwd), Some(false));
+    }
 
     fn kinds(text: &str) -> Vec<(String, Kind)> {
         let cmds = CommandSet::new(["git".into(), "ls".into(), "grep".into()]);

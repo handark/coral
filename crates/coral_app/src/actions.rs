@@ -1,6 +1,14 @@
 //! App actions and their default shortcuts.
 
-use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, actions};
+use gpui::{Action, App, KeyBinding, Menu, MenuItem, OsAction, actions};
+
+/// Opens a new tab connected to a host from `~/.ssh/config`.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = coral, no_json)]
+pub struct ConnectSsh {
+    /// What goes after `ssh`, already quoted for the shell.
+    pub args: String,
+}
 
 actions!(
     coral,

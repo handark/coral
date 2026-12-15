@@ -82,6 +82,10 @@ pub struct TerminalConfig {
     /// Coral's own command editor at the prompt (highlighting, Tab menu,
     /// suggestions, Ctrl+R). Needs `shell_integration`.
     pub editor: bool,
+    /// `ssh host` brings the integration to the remote shell (zsh or
+    /// bash) for that session, so blocks and the editor work there too.
+    /// Nothing is installed on the server.
+    pub ssh_integration: bool,
 }
 
 /// Claude in the terminal. Nothing is sent until you save an API key.
@@ -149,6 +153,7 @@ impl Default for TerminalConfig {
             option_as_meta: false,
             shell_integration: true,
             editor: true,
+            ssh_integration: true,
         }
     }
 }

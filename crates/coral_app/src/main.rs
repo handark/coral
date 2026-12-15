@@ -56,6 +56,7 @@ copy_on_select = false
 option_as_meta = false  # true: Option envía Meta (ESC) en vez de @ # | [ ] { }
 shell_integration = true  # bloques, código de salida y carpeta (no toca tus dotfiles)
 editor = true             # editor propio en el prompt: colores, Tab, sugerencias y Ctrl+R
+ssh_integration = true    # bloques y editor también dentro de `ssh` (no instala nada en el servidor)
 "#;
 
 fn open_workspace(

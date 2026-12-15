@@ -129,7 +129,16 @@ pub fn complete(text: &str, cursor: usize, ctx: &Context) -> Completion {
         .collect();
     let index = word.index;
 
-    let mut items = if index == 0 {
+    let path_like = typed.contains('/') || typed.starts_with('.') || typed.starts_with('~');
+    let mut items = if ctx.commands.is_remote() {
+        // Over ssh only the remote shell's commands are known; its files
+        // are not on this disk.
+        if index == 0 && !path_like {
+            commands(ctx)
+        } else {
+            Vec::new()
+        }
+    } else if index == 0 {
         if typed.contains('/') || typed.starts_with('.') || typed.starts_with('~') {
             paths(&typed, ctx, PathFilter::All)
         } else {
@@ -498,8 +507,14 @@ pub fn ssh_hosts(ctx: &Context) -> Vec<Candidate> {
     let Some(home) = &ctx.home else {
         return Vec::new();
     };
+    config_hosts(&home.join(".ssh/config"), home)
+}
+
+/// The named hosts of an ssh config file (and the files it includes), with
+/// their `HostName` as detail. Patterns like `*.example.com` are left out.
+pub fn config_hosts(file: &Path, home: &Path) -> Vec<Candidate> {
     let mut out = Vec::new();
-    read_ssh_config(&home.join(".ssh/config"), home, &mut out, 0);
+    read_ssh_config(file, home, &mut out, 0);
     out
 }
 
@@ -758,6 +773,23 @@ mod tests {
 
     fn labels(c: &Completion) -> Vec<&str> {
         c.items.iter().map(|i| i.label.as_str()).collect()
+    }
+
+    #[test]
+    fn over_ssh_only_the_remote_commands_complete() {
+        let d = tmp("remote");
+        std::fs::write(d.join("local-file.txt"), "").unwrap();
+        let cmds = CommandSet::remote(["ll".into(), "lsblk".into()]);
+        let ctx = Context {
+            cwd: &d,
+            commands: &cmds,
+            home: None,
+        };
+        assert_eq!(labels(&complete("ll", 2, &ctx)), ["ll"]);
+        assert!(labels(&complete("ls", 2, &ctx)).contains(&"lsblk"));
+        // This Mac's files are not on the server.
+        assert!(complete("cat lo", 6, &ctx).items.is_empty());
+        assert!(complete("./lo", 4, &ctx).items.is_empty());
     }
 
     #[test]

@@ -50,6 +50,9 @@ pub struct PromptEditor {
     pub cwd: PathBuf,
     /// Shown in grey while nothing is typed: what to run next.
     pub next: Option<String>,
+    /// `user@host` and folder while the shell at the prompt is reached over
+    /// ssh. `cwd` then stays the last local folder.
+    pub remote: Option<(String, String)>,
 }
 
 /// One cell of the editor, in viewport coordinates.
@@ -110,6 +113,7 @@ impl PromptEditor {
             commands_generation: 0,
             cwd,
             next: None,
+            remote: None,
         }
     }
 
@@ -144,7 +148,12 @@ impl PromptEditor {
         if typed.is_empty() {
             return self.next.clone();
         }
-        suggest::suggest(typed, &self.cwd, recent).map(|s| s[typed.len()..].to_owned())
+        let s = if self.commands.is_remote() {
+            suggest::suggest_plain(typed, recent)
+        } else {
+            suggest::suggest(typed, &self.cwd, recent)
+        };
+        s.map(|s| s[typed.len()..].to_owned())
     }
 
     /// Text typed (or pasted, or from the IME).
@@ -636,7 +645,10 @@ impl PromptEditor {
     }
 }
 
-pub fn build_commands(path: Option<&str>, names: &[String]) -> CommandSet {
+pub fn build_commands(path: Option<&str>, names: &[String], remote: bool) -> CommandSet {
+    if remote {
+        return CommandSet::remote(names.iter().filter(|n| !n.is_empty()).cloned());
+    }
     let path = path
         .map(str::to_owned)
         .or_else(|| std::env::var("PATH").ok())
