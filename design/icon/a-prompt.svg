@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024"><defs>
+<linearGradient id="body" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2b31"/><stop offset="1" stop-color="#141519"/></linearGradient>
+<linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity=".16"/><stop offset=".5" stop-color="#ffffff" stop-opacity=".03"/><stop offset="1" stop-color="#ffffff" stop-opacity=".06"/></linearGradient>
+<linearGradient id="coral" gradientUnits="userSpaceOnUse" x1="260" y1="260" x2="780" y2="820"><stop offset="0" stop-color="#ffb19e"/><stop offset="1" stop-color="#ff7f6a"/></linearGradient>
+<filter id="sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000" flood-opacity=".35"/></filter>
+<filter id="glow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><feGaussianBlur stdDeviation="22"/></filter>
+</defs>
+<g filter="url(#sh)"><rect x="100" y="100" width="824" height="824" rx="186" fill="url(#body)"/></g>
+<rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+<path d="M300 380 L452 512 L300 644" fill="none" stroke="#ff9985" stroke-width="150" stroke-linecap="round" stroke-linejoin="round" opacity=".35" filter="url(#glow)"/>
+<path d="M300 380 L452 512 L300 644" fill="none" stroke="url(#coral)" stroke-width="78" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="520" y="604" width="210" height="62" rx="18" fill="#f4f4f6"/>
+</svg>

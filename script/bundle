@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Builds Coral.app (and Coral.dmg) in target/release/.
+#
+#   script/bundle            # ad-hoc signed: runs on this Mac
+#   CORAL_SIGN_IDENTITY="Developer ID Application: …" script/bundle
+#                            # signed with hardened runtime, ready to notarize
+#   CORAL_NOTARY_PROFILE=coral script/bundle
+#                            # also notarizes and staples (see docs/release.md)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+OUT=target/release
+APP=$OUT/Coral.app
+SVG=design/icon/icon.svg
+CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+script/cargo build --release -p coral_app
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$OUT/coral" "$APP/Contents/MacOS/Coral"
+
+# Icon: the SVG drawn at 1024 px, then every size macOS asks for.
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+if [[ -x "$CHROME" ]]; then
+  "$CHROME" --headless=new --disable-gpu --user-data-dir="$TMP/chrome" \
+    --hide-scrollbars --default-background-color=00000000 \
+    --window-size=1024,1024 --screenshot="$TMP/icon.png" \
+    "file://$PWD/$SVG" >/dev/null 2>&1
+  ICONSET="$TMP/Coral.iconset"
+  mkdir "$ICONSET"
+  for s in 16 32 128 256 512; do
+    sips -z $s $s "$TMP/icon.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+    d=$((s * 2))
+    sips -z $d $d "$TMP/icon.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Coral.icns"
+else
+  echo "aviso: sin Google Chrome no puedo dibujar el icono; la app queda sin él" >&2
+fi
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Coral</string>
+  <key>CFBundleDisplayName</key><string>Coral</string>
+  <key>CFBundleIdentifier</key><string>app.coral.terminal</string>
+  <key>CFBundleExecutable</key><string>Coral</string>
+  <key>CFBundleIconFile</key><string>Coral</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>CFBundleDevelopmentRegion</key><string>es</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSHumanReadableCopyright</key><string>Coral</string>
+</dict>
+</plist>
+PLIST
+
+if [[ -n "${CORAL_SIGN_IDENTITY:-}" ]]; then
+  codesign --force --options runtime --timestamp \
+    --entitlements script/coral.entitlements \
+    --sign "$CORAL_SIGN_IDENTITY" "$APP"
+else
+  codesign --force --sign - "$APP"
+fi
+codesign --verify --strict "$APP"
+
+DMG=$OUT/Coral-$VERSION.dmg
+rm -f "$DMG"
+mkdir "$TMP/dmg"
+cp -R "$APP" "$TMP/dmg/"
+ln -s /Applications "$TMP/dmg/Aplicaciones"
+hdiutil create -quiet -volname Coral -srcfolder "$TMP/dmg" -ov -format UDZO "$DMG"
+if [[ -n "${CORAL_SIGN_IDENTITY:-}" ]]; then
+  codesign --force --timestamp --sign "$CORAL_SIGN_IDENTITY" "$DMG"
+fi
+
+if [[ -n "${CORAL_NOTARY_PROFILE:-}" ]]; then
+  xcrun notarytool submit "$DMG" --keychain-profile "$CORAL_NOTARY_PROFILE" --wait
+  xcrun stapler staple "$DMG"
+  xcrun stapler staple "$APP"
+fi
+
+echo "Listo: $APP"
+echo "       $DMG"

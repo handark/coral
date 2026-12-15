@@ -2480,6 +2480,16 @@ impl Render for TerminalView {
 
         div()
             .id("terminal-pane")
+            // VoiceOver reads the visible screen as the terminal's value.
+            .role(gpui::Role::Terminal)
+            .aria_label(SharedString::from(format!(
+                "Terminal, {}",
+                self.cwd_label()
+            )))
+            .a11y_synthetic_children({
+                let text = self.snapshot.as_ref().map(|s| s.text()).unwrap_or_default();
+                move |b| b.parent_node().set_value(text.trim_end().to_owned())
+            })
             .key_context("Terminal")
             .track_focus(&self.focus)
             .flex()

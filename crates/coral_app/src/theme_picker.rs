@@ -278,6 +278,10 @@ impl Render for ThemePicker {
             list = list.child(
                 div()
                     .id(("theme", i))
+                    .role(gpui::Role::ListBoxOption)
+                    .aria_label(SharedString::from(e.name.clone()))
+                    .aria_selected(on)
+                    .when(on, |d| d.aria_active_descendant())
                     .flex()
                     .items_center()
                     .gap(px(10.0))
@@ -350,6 +354,8 @@ impl Render for ThemePicker {
             .child(
                 div()
                     .id("theme-picker")
+                    .role(gpui::Role::Dialog)
+                    .aria_label("Temas")
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
                     .on_scroll(cx.listener(Self::on_wheel))

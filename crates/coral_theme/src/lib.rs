@@ -338,6 +338,31 @@ pub const BUILT_IN: &[Theme] = &[CORAL_DARK, CORAL_LIGHT];
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn high_contrast_reaches_aaa_on_every_built_in_and_ghostty_theme() {
+        let mut themes: Vec<&Theme> = BUILT_IN.iter().collect();
+        themes.extend(list().iter().filter_map(load));
+        for t in themes {
+            let h = derive::high_contrast(t);
+            let u = h.ui;
+            for bg in [u.bg_base, u.bg_surface, u.bg_raised] {
+                for fg in [u.text_primary, u.text_body, u.text_muted] {
+                    assert!(
+                        contrast_ratio(fg, bg) >= 6.9,
+                        "{}: text {fg:?} on {bg:?}",
+                        t.name
+                    );
+                }
+            }
+            let fg = h.terminal.foreground;
+            assert!(
+                contrast_ratio(fg, h.terminal.background) >= 6.9,
+                "{}: terminal text",
+                t.name
+            );
+        }
+    }
+
     use super::*;
 
     const AA_TEXT: f64 = 4.5;

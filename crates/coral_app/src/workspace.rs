@@ -591,6 +591,9 @@ impl Workspace {
             list = list.child(
                 div()
                     .id(("tab", i))
+                    .role(gpui::Role::Tab)
+                    .aria_label(SharedString::from(format!("{}, {detail}", info.title)))
+                    .aria_selected(selected)
                     .group(group.clone())
                     .flex()
                     .items_start()
@@ -730,6 +733,8 @@ impl Workspace {
             .child(
                 div()
                     .id("tab-list")
+                    .role(gpui::Role::TabList)
+                    .aria_label("Pestañas")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -738,6 +743,9 @@ impl Workspace {
             .child(
                 div()
                     .id("new-tab")
+                    .role(gpui::Role::Button)
+                    .aria_label("Nueva pestaña")
+                    .aria_keyshortcuts("Command+T")
                     .flex()
                     .items_center()
                     .gap(px(8.0))

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024"><defs>
+<linearGradient id="body" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2b31"/><stop offset="1" stop-color="#141519"/></linearGradient>
+<linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity=".16"/><stop offset=".5" stop-color="#ffffff" stop-opacity=".03"/><stop offset="1" stop-color="#ffffff" stop-opacity=".06"/></linearGradient>
+<linearGradient id="coral" gradientUnits="userSpaceOnUse" x1="260" y1="260" x2="780" y2="820"><stop offset="0" stop-color="#ffb19e"/><stop offset="1" stop-color="#ff7f6a"/></linearGradient>
+<filter id="sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000" flood-opacity=".35"/></filter>
+<filter id="glow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024"><feGaussianBlur stdDeviation="22"/></filter>
+</defs>
+<g filter="url(#sh)"><rect x="100" y="100" width="824" height="824" rx="186" fill="url(#body)"/></g>
+<rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+<g fill="none" stroke="url(#coral)" stroke-linecap="round" stroke-linejoin="round">
+<path d="M512 800 C512 700 500 620 470 560 C440 500 380 460 360 380" stroke-width="64"/>
+<path d="M470 560 C430 540 340 560 290 520" stroke-width="48"/>
+<path d="M500 640 C560 600 600 520 640 460 C670 410 690 350 680 290" stroke-width="56"/>
+<path d="M640 460 C690 450 740 470 760 420" stroke-width="44"/>
+<path d="M392 456 C410 410 440 390 450 330" stroke-width="40"/>
+</g>
+<g fill="#ffb19e"><circle cx="360" cy="372" r="40"/><circle cx="290" cy="518" r="32"/><circle cx="680" cy="282" r="36"/><circle cx="762" cy="414" r="30"/><circle cx="452" cy="322" r="28"/></g>
+</svg>

@@ -276,6 +276,10 @@ impl Render for Palette {
             list = list.child(
                 div()
                     .id(("cmd", i))
+                    .role(gpui::Role::ListBoxOption)
+                    .aria_label(c.name.clone())
+                    .aria_selected(on)
+                    .when(on, |d| d.aria_active_descendant())
                     .flex()
                     .items_center()
                     .justify_between()
@@ -324,6 +328,8 @@ impl Render for Palette {
             .child(
                 div()
                     .id("palette")
+                    .role(gpui::Role::Dialog)
+                    .aria_label("Paleta de comandos")
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
                     .on_click(|_, _, cx| cx.stop_propagation())

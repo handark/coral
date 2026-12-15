@@ -86,3 +86,57 @@ pub fn from_terminal(name: &'static str, t: TerminalColors, radii: Radii) -> The
         motion: crate::MOTION,
     }
 }
+
+/// The same theme for macOS "Increase contrast": text reaches 7:1 (WCAG
+/// AAA) on every surface, colors and lines reach 4.5:1, and the terminal's
+/// own foreground and palette are pushed the same way.
+pub fn high_contrast(t: &Theme) -> Theme {
+    // Mid-tone surfaces (teal, slate...) can't carry 7:1 text at all; deepen
+    // them first, toward black on dark themes and white on light ones.
+    let (far, near) = if t.is_dark {
+        (Rgb::hex(0xffffff), Rgb::hex(0x000000))
+    } else {
+        (Rgb::hex(0x000000), Rgb::hex(0xffffff))
+    };
+    let deepen = |bg: Rgb| {
+        (0..=20)
+            .map(|step| mix(bg, near, step as f32 / 20.0))
+            .find(|c| contrast_ratio(far, *c) >= 7.5)
+            .unwrap_or(near)
+    };
+    let mut ui = t.ui;
+    ui.bg_base = deepen(ui.bg_base);
+    ui.bg_surface = deepen(ui.bg_surface);
+    ui.bg_raised = deepen(ui.bg_raised);
+    ui.accent_bg = deepen(ui.accent_bg);
+    let u = ui;
+    let surfaces = [u.bg_base, u.bg_surface, u.bg_raised];
+    let mut terminal = t.terminal;
+    terminal.background = deepen(terminal.background);
+    let term_bg = [terminal.background];
+    ui.text_primary = ensure(u.text_primary, &surfaces, 7.0);
+    ui.text_body = ensure(u.text_body, &surfaces, 7.0);
+    ui.text_muted = ensure(u.text_muted, &surfaces, 7.0);
+    ui.accent = ensure(u.accent, &surfaces, 4.5);
+    ui.accent_fg = ensure(u.accent_fg, &[u.accent_bg], 7.0);
+    ui.border_subtle = ensure(u.border_subtle, &surfaces, 3.0);
+    ui.focus = ensure(u.focus, &surfaces, 4.5);
+    ui.track_strong = ensure(u.track_strong, &surfaces, 3.0);
+    for c in [
+        &mut ui.success,
+        &mut ui.success_bright,
+        &mut ui.warning,
+        &mut ui.danger,
+    ] {
+        *c = ensure(*c, &surfaces, 4.5);
+    }
+    terminal.foreground = ensure(terminal.foreground, &term_bg, 7.0);
+    for (i, c) in terminal.ansi.iter_mut().enumerate() {
+        // Index 0 and 8 are "black" on dark themes and "white" on light
+        // ones: they are meant to sit close to the background.
+        if i % 8 != 0 {
+            *c = ensure(*c, &term_bg, 4.5);
+        }
+    }
+    Theme { ui, terminal, ..*t }
+}
