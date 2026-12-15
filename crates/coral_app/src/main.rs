@@ -11,6 +11,8 @@ mod pane_tree;
 mod prompt;
 mod session_store;
 mod terminal_view;
+mod theme_picker;
+mod themes;
 mod workspace;
 
 use std::cell::Cell;
@@ -57,6 +59,12 @@ option_as_meta = false  # true: Option envía Meta (ESC) en vez de @ # | [ ] { }
 shell_integration = true  # bloques, código de salida y carpeta (no toca tus dotfiles)
 editor = true             # editor propio en el prompt: colores, Tab, sugerencias y Ctrl+R
 ssh_integration = true    # bloques y editor también dentro de `ssh` (no instala nada en el servidor)
+
+[theme]
+name = "Coral Dark"   # ⌘⌥T elige con vista previa; vale cualquier tema de Ghostty o Warp
+# Claro u oscuro según macOS (en vez de name):
+# light = "Coral Light"
+# dark = "Coral Dark"
 "#;
 
 fn open_workspace(
@@ -66,7 +74,19 @@ fn open_workspace(
     cwd: Option<PathBuf>,
     cx: &mut App,
 ) {
-    let bounds = Bounds::centered(None, size(px(1100.0), px(700.0)), cx);
+    let mut bounds = Bounds::centered(None, size(px(1100.0), px(700.0)), cx);
+    // Scripted UI tests: CORAL_WINDOW_ORIGIN=x,y puts the window where a
+    // sliver stays visible, so macOS keeps drawing it behind other apps.
+    if let Some((x, y)) = std::env::var("CORAL_WINDOW_ORIGIN")
+        .ok()
+        .and_then(|v| {
+            v.split_once(',')
+                .map(|(x, y)| (x.parse::<f32>(), y.parse::<f32>()))
+        })
+        .and_then(|(x, y)| Some((x.ok()?, y.ok()?)))
+    {
+        bounds.origin = point(px(x), px(y));
+    }
     let background = background_for(&config);
     cx.open_window(
         WindowOptions {
@@ -85,7 +105,7 @@ fn open_workspace(
     .detach_and_log_err(cx);
 }
 
-fn workspaces(cx: &App) -> Vec<WindowHandle<Workspace>> {
+pub(crate) fn workspaces(cx: &App) -> Vec<WindowHandle<Workspace>> {
     cx.windows()
         .into_iter()
         .filter_map(|w| w.downcast::<Workspace>())
@@ -103,7 +123,7 @@ fn save_session(cx: &mut App) {
 }
 
 /// The config as it was last loaded, for new windows.
-struct CurrentConfig(Rc<Config>);
+pub(crate) struct CurrentConfig(pub(crate) Rc<Config>);
 impl gpui::Global for CurrentConfig {}
 
 /// The config file, written from the template the first time.
@@ -179,6 +199,7 @@ fn main() {
 
         let config = Rc::new(config);
         cx.set_global(CurrentConfig(config.clone()));
+        let theme_missing = themes::sync(cx);
         match restore {
             Some(saved) => {
                 for (i, w) in saved.windows.into_iter().enumerate() {
@@ -187,6 +208,10 @@ fn main() {
                 }
             }
             None => open_workspace(config, config_error, None, None, cx),
+        }
+        for w in workspaces(cx) {
+            let m = theme_missing.clone();
+            let _ = w.update(cx, |ws, _, cx| ws.set_theme_missing(m, cx));
         }
 
         cx.spawn(async move |cx| {
@@ -201,9 +226,18 @@ fn main() {
                     if let Ok(c) = &result {
                         cx.set_global(CurrentConfig(Rc::new(c.clone())));
                     }
+                    let missing = if result.is_ok() {
+                        themes::sync(cx)
+                    } else {
+                        None
+                    };
                     for w in workspaces(cx) {
                         let r = result.clone();
-                        let _ = w.update(cx, |ws, win, cx| ws.apply_config(r, win, cx));
+                        let m = missing.clone();
+                        let _ = w.update(cx, |ws, win, cx| {
+                            ws.apply_config(r, win, cx);
+                            ws.set_theme_missing(m, cx);
+                        });
                     }
                 });
             }

@@ -8,7 +8,9 @@ use gpui::{
 use crate::actions as act;
 use crate::paint::{rgb, rgba};
 
-const THEME: &coral_theme::Theme = &coral_theme::CORAL_DARK;
+fn theme() -> &'static coral_theme::Theme {
+    coral_theme::current()
+}
 
 pub enum PaletteEvent {
     Run(Box<dyn Action>),
@@ -102,6 +104,7 @@ fn commands() -> Vec<Command> {
         cmd!("Reducir texto", "⌘-", act::DecreaseFontSize),
         cmd!("Tamaño real del texto", "⌘0", act::ResetFontSize),
         cmd!("Abrir ajustes (config.toml)", "⌘,", act::OpenConfig),
+        cmd!("Cambiar tema", "⌘⌥T", act::SelectTheme),
         cmd!("Pantalla completa", "⌘⌃F", act::ToggleFullScreen),
         cmd!("Minimizar ventana", "⌘M", act::Minimize),
         cmd!("Salir de Coral", "⌘Q", act::Quit),
@@ -256,8 +259,8 @@ impl Palette {
 
 impl Render for Palette {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = THEME.ui;
-        let r = THEME.radii;
+        let ui = theme().ui;
+        let r = theme().radii;
         let matches = self.matches();
         self.selected = self.selected.min(matches.len().saturating_sub(1));
         let query: SharedString = if self.query.is_empty() {

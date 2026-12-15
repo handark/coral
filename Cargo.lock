@@ -856,6 +856,9 @@ dependencies = [
 [[package]]
 name = "coral_theme"
 version = "0.0.1"
+dependencies = [
+ "dirs",
+]
 
 [[package]]
 name = "coral_vt"

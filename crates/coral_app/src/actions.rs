@@ -70,6 +70,7 @@ actions!(
         CopyBlockOutput,
         CopyBlockCommand,
         ExplainError,
+        SelectTheme,
         ShowProject,
         SetupAiKey,
     ]
@@ -95,6 +96,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-down", NextBlock, t),
         KeyBinding::new("shift-cmd-e", GoToLastError, t),
         KeyBinding::new("alt-cmd-e", ExplainError, t),
+        KeyBinding::new("alt-cmd-t", SelectTheme, None),
         KeyBinding::new("shift-cmd-c", CopyBlockOutput, t),
         KeyBinding::new("alt-cmd-c", CopyBlockCommand, t),
         KeyBinding::new("cmd-end", ScrollToBottom, t),
@@ -146,6 +148,7 @@ pub fn menus() -> Vec<Menu> {
     vec![
         Menu::new("Coral").items([
             MenuItem::action("Ajustes…", OpenConfig),
+            MenuItem::action("Temas…", SelectTheme),
             MenuItem::separator(),
             MenuItem::action("Ocultar Coral", Hide),
             MenuItem::action("Ocultar otros", HideOthers),

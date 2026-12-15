@@ -110,7 +110,90 @@ pub struct AiConfig {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ThemeConfig {
+    /// The theme to use, by name (built-in, `~/.config/coral/themes`,
+    /// Ghostty or Warp).
     pub name: String,
+    /// With `dark`, follow macOS: this theme in light mode.
+    pub light: String,
+    /// With `light`, follow macOS: this theme in dark mode.
+    pub dark: String,
+}
+
+impl ThemeConfig {
+    /// Whether the theme follows the macOS appearance.
+    pub fn follows_system(&self) -> bool {
+        !self.light.trim().is_empty() && !self.dark.trim().is_empty()
+    }
+
+    /// The theme name for the current macOS appearance.
+    pub fn wanted(&self, system_dark: bool) -> &str {
+        match (self.follows_system(), system_dark) {
+            (true, true) => &self.dark,
+            (true, false) => &self.light,
+            _ => &self.name,
+        }
+    }
+
+    /// The key a theme picker should write, given the macOS appearance.
+    pub fn key_to_save(&self, system_dark: bool) -> &'static str {
+        match (self.follows_system(), system_dark) {
+            (true, true) => "dark",
+            (true, false) => "light",
+            _ => "name",
+        }
+    }
+}
+
+/// `text` (a config file) with `[theme] key = "value"` set, keeping every
+/// other line and comment as it was.
+pub fn set_theme_key(text: &str, key: &str, value: &str) -> String {
+    let quoted = format!(
+        "{key} = \"{}\"",
+        value.replace('\\', "\\\\").replace('"', "\\\"")
+    );
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let header = |l: &str| l.trim_start().starts_with('[');
+    let start = lines.iter().position(|l| l.trim() == "[theme]");
+    match start {
+        Some(s) => {
+            let end = (s + 1..lines.len())
+                .find(|&i| header(&lines[i]))
+                .unwrap_or(lines.len());
+            let existing = (s + 1..end).find(|&i| {
+                let t = lines[i].trim_start();
+                t.strip_prefix(key)
+                    .is_some_and(|rest| rest.trim_start().starts_with('='))
+            });
+            match existing {
+                Some(i) => {
+                    // Keep a trailing comment after the value.
+                    let comment = lines[i]
+                        .split_once(" #")
+                        .map(|(_, c)| format!("   #{c}"))
+                        .unwrap_or_default();
+                    lines[i] = format!("{quoted}{comment}");
+                }
+                None => {
+                    // After the last key of the section, before blank lines.
+                    let mut at = end;
+                    while at > s + 1 && lines[at - 1].trim().is_empty() {
+                        at -= 1;
+                    }
+                    lines.insert(at, quoted);
+                }
+            }
+        }
+        None => {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push("[theme]".into());
+            lines.push(quoted);
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
 }
 
 impl Default for FontConfig {
@@ -174,7 +257,9 @@ impl Default for AiConfig {
 impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
-            name: "coral-dark".into(),
+            name: "Coral Dark".into(),
+            light: String::new(),
+            dark: String::new(),
         }
     }
 }
@@ -360,5 +445,36 @@ mod tests {
         std::fs::write(&path, "[font\n").unwrap();
         assert!(wait(&|r| r.is_err()));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn theme_key_is_set_without_touching_the_rest() {
+        let text = "[font]\nsize = 13\n\n[theme]\nname = \"coral-dark\"   # el de siempre\n\n[ai]\nfast_model = \"x\"\n";
+        let out = set_theme_key(text, "name", "Dracula");
+        assert!(out.contains("name = \"Dracula\"   # el de siempre"));
+        assert!(out.contains("[font]\nsize = 13"));
+        assert!(out.contains("[ai]\nfast_model = \"x\""));
+        let c = Config::parse(&out).unwrap();
+        assert_eq!(c.theme.name, "Dracula");
+
+        let added = set_theme_key(text, "light", "Coral Light");
+        let c = Config::parse(&added).unwrap();
+        assert_eq!(c.theme.light, "Coral Light");
+        assert_eq!(c.theme.name, "coral-dark");
+
+        let fresh = set_theme_key("[font]\nsize = 14\n", "name", "One \"Dark\"");
+        assert_eq!(Config::parse(&fresh).unwrap().theme.name, "One \"Dark\"");
+    }
+
+    #[test]
+    fn theme_follows_macos_only_with_both_names() {
+        let mut t = ThemeConfig::default();
+        assert_eq!(t.wanted(false), "Coral Dark");
+        t.light = "Coral Light".into();
+        assert_eq!(t.wanted(false), "Coral Dark");
+        t.dark = "Dracula".into();
+        assert_eq!(t.wanted(false), "Coral Light");
+        assert_eq!(t.wanted(true), "Dracula");
+        assert_eq!(t.key_to_save(true), "dark");
     }
 }

@@ -649,8 +649,8 @@ impl TerminalView {
         if self.assist_hidden() || self.assist.panel.is_some() || card.dir != self.editor.cwd {
             return None;
         }
-        let ui = THEME.ui;
-        let r = THEME.radii;
+        let ui = theme().ui;
+        let r = theme().radii;
         let mono = self.config.font.family.clone();
         let mut body = div().flex().flex_col().gap(px(6.0));
         let intro = if card.unknown {
@@ -833,8 +833,8 @@ impl TerminalView {
         if !self.editing() || self.find.is_some() || self.history_panel.is_some() {
             return None;
         }
-        let ui = THEME.ui;
-        let r = THEME.radii;
+        let ui = theme().ui;
+        let r = theme().radii;
         let mono = self.config.font.family.clone();
         let (mark, mark_color, title, body, command, footer): (
             &str,
@@ -997,7 +997,7 @@ impl TerminalView {
         if self.assist_hidden() || !self.editor.buf.is_empty() || self.editor.next.is_none() {
             return None;
         }
-        let ui = THEME.ui;
+        let ui = theme().ui;
         let (_, y) = self.cell_pos(0, self.editor_anchor.1);
         let l = *self.layout.borrow();
         Some(
@@ -1015,7 +1015,7 @@ impl TerminalView {
                 .child(
                     div()
                         .px(px(5.0))
-                        .rounded(px(THEME.radii.icon))
+                        .rounded(px(theme().radii.icon))
                         .border_1()
                         .border_color(rgb(ui.track))
                         .text_color(rgb(ui.text_body))
@@ -1027,12 +1027,12 @@ impl TerminalView {
 }
 
 fn button_primary(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    let ui = THEME.ui;
+    let ui = theme().ui;
     div()
         .id(id)
         .px(px(12.0))
         .py(px(5.0))
-        .rounded(px(THEME.radii.control))
+        .rounded(px(theme().radii.control))
         .bg(rgb(ui.accent))
         .text_color(rgb(ui.on_accent))
         .text_size(px(13.0))

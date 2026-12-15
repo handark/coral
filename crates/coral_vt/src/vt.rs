@@ -515,6 +515,19 @@ mod tests {
     }
 
     #[test]
+    fn new_theme_recolors_text_already_on_screen() {
+        let mut v = vt(20, 4);
+        v.feed(b"\x1b[34mazul\x1b[0m normal");
+        let before = v.snapshot();
+        assert_eq!(before.row(0)[0].fg, CORAL_DARK.terminal.ansi[4]);
+        let light = coral_theme::CORAL_LIGHT.terminal;
+        v.set_colors(&light);
+        let after = v.snapshot();
+        assert_eq!(after.row(0)[0].fg, light.ansi[4]);
+        assert_eq!(after.row(0)[6].fg, light.foreground);
+    }
+
+    #[test]
     fn local_commands_come_back_after_ssh() {
         let mut v = vt(40, 10);
         let meta = |k: &str, val: &str| format!("\x1b]7777;{k}={val}\x07");

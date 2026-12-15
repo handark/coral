@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use coral_config::{Config, ConfigError};
-use coral_theme::{CORAL_DARK, Theme};
+use coral_theme::Theme;
 use gpui::{
     AnyElement, App, Context, Entity, Focusable, FontWeight, SharedString, Subscription, Window,
     WindowBackgroundAppearance, div, prelude::*, px, relative,
@@ -19,7 +19,11 @@ use crate::pane_tree::{Axis, Direction, Node, PaneId};
 use crate::session_store::{SavedTab, SavedWindow};
 use crate::terminal_view::{Exited, TabInfo, TerminalView, group_thousands, short_duration};
 
-const THEME: &Theme = &CORAL_DARK;
+/// The theme every part of the window paints with; it can change at any
+/// moment (theme picker, macOS appearance).
+fn theme() -> &'static Theme {
+    coral_theme::current()
+}
 const UI_FONT: &str = ".SystemUIFont";
 const SIDEBAR_WIDTH: f32 = 220.0;
 const RESIZE_STEP: f32 = 0.05;
@@ -55,6 +59,11 @@ pub struct Workspace {
     sidebar: bool,
     palette: Option<Entity<crate::palette::Palette>>,
     _palette_sub: Option<Subscription>,
+    theme_picker: Option<Entity<crate::theme_picker::ThemePicker>>,
+    _theme_picker_sub: Option<Subscription>,
+    /// The theme config.toml names, when no such theme exists.
+    theme_missing: Option<String>,
+    _appearance: Option<Subscription>,
 }
 
 impl Workspace {
@@ -76,7 +85,18 @@ impl Workspace {
             next_pane: 1,
             palette: None,
             _palette_sub: None,
+            theme_picker: None,
+            _theme_picker_sub: None,
+            theme_missing: None,
+            _appearance: None,
         };
+        // Light and dark themes follow macOS as it changes.
+        ws._appearance = Some(cx.observe_window_appearance(window, |ws, _, cx| {
+            if ws.theme_picker.is_none() {
+                let missing = crate::themes::sync(cx);
+                ws.set_theme_missing(missing, cx);
+            }
+        }));
         match restore.filter(|r| !r.tabs.is_empty()) {
             Some(saved) => {
                 ws.sidebar = saved.sidebar;
@@ -324,6 +344,16 @@ impl Workspace {
             p.update(cx, |p, cx| p.demo_type(text, cx));
             return;
         }
+        if let Some(p) = &self.theme_picker {
+            if let Some(text) = step.strip_prefix("type:") {
+                p.update(cx, |p, cx| p.demo_type(text, cx));
+                return;
+            }
+            if let Some(key) = step.strip_prefix("key:") {
+                p.update(cx, |p, cx| p.demo_key(key, cx));
+                return;
+            }
+        }
         if let (Some(p), Some("enter")) = (&self.palette, step.strip_prefix("key:")) {
             p.update(cx, |p, cx| p.demo_enter(cx));
             return;
@@ -389,6 +419,58 @@ impl Workspace {
         }
     }
 
+    pub fn set_theme_missing(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        if self.theme_missing != name {
+            self.theme_missing = name;
+            cx.notify();
+        }
+    }
+
+    // ---- theme picker ---------------------------------------------------
+
+    fn toggle_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.theme_picker.take().is_some() {
+            self._theme_picker_sub = None;
+            crate::themes::sync(cx);
+            self.focus_active(window, cx);
+            return;
+        }
+        self.palette = None;
+        self._palette_sub = None;
+        let picker = cx.new(|cx| crate::theme_picker::ThemePicker::new(window, cx));
+        self._theme_picker_sub = Some(cx.subscribe_in(
+            &picker,
+            window,
+            |ws, _, ev: &crate::theme_picker::PickerEvent, window, cx| {
+                use crate::theme_picker::PickerEvent;
+                match ev {
+                    PickerEvent::Preview(t) => {
+                        crate::themes::show(t, cx);
+                        return;
+                    }
+                    PickerEvent::Choose(name) => {
+                        if let Err(e) = crate::themes::save(name, cx) {
+                            ws.config_error = Some(ConfigError {
+                                path: coral_config::default_path(),
+                                message: format!("no pude guardar el tema: {e}"),
+                            });
+                        }
+                        ws.theme_missing = None;
+                    }
+                    PickerEvent::Cancel => {
+                        crate::themes::sync(cx);
+                    }
+                }
+                ws.theme_picker = None;
+                ws._theme_picker_sub = None;
+                ws.focus_active(window, cx);
+                cx.notify();
+            },
+        ));
+        self.theme_picker = Some(picker);
+        cx.notify();
+    }
+
     // ---- palette --------------------------------------------------------
 
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -426,7 +508,7 @@ impl Workspace {
     }
 
     fn render_node(&self, node: &Node) -> AnyElement {
-        let ui = THEME.ui;
+        let ui = theme().ui;
         match node {
             Node::Leaf(id) => match self.view(*id) {
                 Some(v) => div()
@@ -476,8 +558,8 @@ impl Workspace {
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = THEME.ui;
-        let r = THEME.radii;
+        let ui = theme().ui;
+        let r = theme().radii;
         let opacity = self.config.window.opacity;
         let mut list = div().flex().flex_col().gap(px(4.0));
         for (i, tab) in self.tabs.iter().enumerate() {
@@ -687,7 +769,7 @@ impl Workspace {
     }
 
     fn status_bar(&self, info: &TabInfo, tab: &Tab) -> impl IntoElement {
-        let ui = THEME.ui;
+        let ui = theme().ui;
         let left: SharedString = match (info.searching_lines, &info.selected_block) {
             (Some(n), _) => format!("Buscando en {} líneas", group_thousands(n)).into(),
             (None, Some(b)) => {
@@ -777,8 +859,36 @@ impl Workspace {
             })
     }
 
+    fn theme_banner(&self, name: &str) -> impl IntoElement {
+        let ui = theme().ui;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(16.0))
+            .py(px(8.0))
+            .bg(rgba(ui.warning, 0.08))
+            .border_b_1()
+            .border_color(rgba(ui.warning, 0.3))
+            .font_family(UI_FONT)
+            .text_size(px(12.0))
+            .text_color(rgb(ui.text_body))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(ui.warning))
+                    .child(format!("No encuentro el tema «{name}»")),
+            )
+            .child(div().min_w_0().truncate().child(format!(
+                "Uso {} mientras tanto. Elige otro con ⌘⌥T.",
+                theme().name
+            )))
+    }
+
     fn config_banner(&self, e: &ConfigError) -> impl IntoElement {
-        let ui = THEME.ui;
+        let ui = theme().ui;
         let first_line = e.message.lines().next().unwrap_or_default().to_owned();
         div()
             .flex()
@@ -829,10 +939,10 @@ pub fn human_duration(d: Duration) -> String {
 }
 
 pub fn kbd(label: &'static str) -> impl IntoElement {
-    let ui = THEME.ui;
+    let ui = theme().ui;
     div()
         .px(px(5.0))
-        .rounded(px(THEME.radii.icon))
+        .rounded(px(theme().radii.icon))
         .bg(rgb(ui.bg_raised))
         .text_size(px(11.0))
         .font_weight(FontWeight::MEDIUM)
@@ -842,8 +952,8 @@ pub fn kbd(label: &'static str) -> impl IntoElement {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = THEME.ui;
-        if self.palette.is_none() {
+        let ui = theme().ui;
+        if self.palette.is_none() && self.theme_picker.is_none() {
             self.sync_focus(window, cx);
         }
         let Some(tab) = self.tabs.get(self.active) else {
@@ -960,6 +1070,7 @@ impl Render for Workspace {
                 cx.notify();
             }))
             .on_action(cx.listener(|ws, _: &act::CommandPalette, w, cx| ws.toggle_palette(w, cx)))
+            .on_action(cx.listener(|ws, _: &act::SelectTheme, w, cx| ws.toggle_theme_picker(w, cx)))
             .on_action(cx.listener(|_, _: &act::Minimize, w, _| w.minimize_window()))
             .on_action(cx.listener(|_, _: &act::ToggleFullScreen, w, _| w.toggle_fullscreen()))
             .when(self.sidebar, |d| d.child(self.sidebar(cx)))
@@ -975,10 +1086,14 @@ impl Render for Workspace {
                     .when_some(self.config_error.as_ref(), |d, e| {
                         d.child(self.config_banner(e))
                     })
+                    .when_some(self.theme_missing.as_ref(), |d, name| {
+                        d.child(self.theme_banner(name))
+                    })
                     .child(div().flex().flex_1().min_h_0().child(content))
                     .child(status),
             )
             .when_some(self.palette.clone(), |d, p| d.child(p))
+            .when_some(self.theme_picker.clone(), |d, p| d.child(p))
             .into_any_element()
     }
 }

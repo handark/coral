@@ -6,8 +6,12 @@
 //! read colors and sizes from here instead of writing literals.
 
 mod contrast;
+pub mod derive;
+pub mod import;
+mod registry;
 
 pub use contrast::{contrast_ratio, relative_luminance};
+pub use registry::{Entry, Source, current, find, list, list_in, load, same_name, set_current};
 
 /// An sRGB color with 8 bits per channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -272,8 +276,65 @@ pub const CORAL_DARK: Theme = Theme {
     motion: MOTION,
 };
 
+/// Light counterpart of Coral Dark: the same salmon accent, darkened so it
+/// reads on white.
+pub const CORAL_LIGHT: Theme = Theme {
+    name: "Coral Light",
+    is_dark: false,
+    ui: UiColors {
+        bg_base: Rgb::hex(0xf6f6f8),
+        bg_surface: Rgb::hex(0xffffff),
+        bg_raised: Rgb::hex(0xebebef),
+        border_subtle: Rgb::hex(0xdcdce2),
+        text_primary: Rgb::hex(0x17181c),
+        text_body: Rgb::hex(0x34353c),
+        text_muted: Rgb::hex(0x5c5e69),
+        accent: Rgb::hex(0xbf3f2b),
+        accent_fg: Rgb::hex(0xa5321f),
+        accent_bg: Rgb::hex(0xfbe6e1),
+        on_accent: Rgb::hex(0xffffff),
+        success: Rgb::hex(0x2a8a6e),
+        success_bright: Rgb::hex(0x157457),
+        warning: Rgb::hex(0x845a00),
+        danger: Rgb::hex(0xc22b36),
+        focus: Rgb::hex(0x2f6fd6),
+        track: Rgb::hex(0xd8d8de),
+        track_strong: Rgb::hex(0xc3c4cc),
+    },
+    terminal: TerminalColors {
+        foreground: Rgb::hex(0x24252b),
+        background: Rgb::hex(0xf6f6f8),
+        cursor: Rgb::hex(0xbf3f2b),
+        cursor_text: Rgb::hex(0xffffff),
+        selection_bg: Rgb::hex(0xf5d2ca),
+        selection_fg: Rgb::hex(0x17181c),
+        ansi: [
+            Rgb::hex(0x2b2c33), // black
+            Rgb::hex(0xc22b36), // red
+            Rgb::hex(0x1b7a52), // green
+            Rgb::hex(0x845d00), // yellow
+            Rgb::hex(0x2a60c4), // blue
+            Rgb::hex(0x963cb3), // magenta
+            Rgb::hex(0x0f7286), // cyan
+            Rgb::hex(0x64666f), // white
+            Rgb::hex(0x84868f), // bright black
+            Rgb::hex(0xa3222c), // bright red
+            Rgb::hex(0x166646), // bright green
+            Rgb::hex(0x6b4b00), // bright yellow
+            Rgb::hex(0x1f4ea6), // bright blue
+            Rgb::hex(0x7b2c95), // bright magenta
+            Rgb::hex(0x0a5d6d), // bright cyan
+            Rgb::hex(0x2b2c33), // bright white
+        ],
+    },
+    radii: RADII,
+    spacing: SPACING,
+    type_scale: TYPOGRAPHY,
+    motion: MOTION,
+};
+
 /// Every built-in theme.
-pub const BUILT_IN: &[Theme] = &[CORAL_DARK];
+pub const BUILT_IN: &[Theme] = &[CORAL_DARK, CORAL_LIGHT];
 
 #[cfg(test)]
 mod tests {

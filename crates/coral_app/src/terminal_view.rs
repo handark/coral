@@ -11,7 +11,7 @@ use coral_config::Config;
 use coral_search::{SearchOptions, SearchState};
 use coral_terminal::procinfo::tildify;
 use coral_terminal::{ProcessInfo, Session, SessionOptions, paste};
-use coral_theme::{CORAL_DARK, Rgb, Theme};
+use coral_theme::{Rgb, Theme};
 use coral_vt::{
     BlockInfo, CursorShape, GridSnapshot, MouseAction, MouseButton as VtButton, MouseInput,
     ScreenPoint, SelectUnit,
@@ -59,7 +59,11 @@ fn blink_on(since_typed: Duration) -> bool {
     since_typed < BLINK || (since_typed.as_millis() / BLINK.as_millis()).is_multiple_of(2)
 }
 
-const THEME: &Theme = &CORAL_DARK;
+/// The theme every part of the window paints with; it can change at any
+/// moment (theme picker, macOS appearance).
+fn theme() -> &'static Theme {
+    coral_theme::current()
+}
 const UI_FONT: &str = ".SystemUIFont";
 /// Shell names that mean "nothing running".
 const SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "-zsh", "login"];
@@ -120,6 +124,8 @@ pub struct BlockSummary {
 
 pub struct TerminalView {
     session: Rc<Session>,
+    /// The theme whose colors the shell has; a new one is sent on render.
+    colors_for: &'static Theme,
     snapshot: Option<Rc<GridSnapshot>>,
     focus: FocusHandle,
     config: Rc<Config>,
@@ -178,7 +184,7 @@ impl TerminalView {
         let pending = Arc::new(AtomicBool::new(false));
         let pending_vt = pending.clone();
 
-        let mut opts = SessionOptions::new(config.shell(), THEME.terminal);
+        let mut opts = SessionOptions::new(config.shell(), theme().terminal);
         opts.scrollback = config.terminal.scrollback;
         if let Some(cwd) = cwd.filter(|p| p.is_dir()) {
             opts.cwd = Some(cwd);
@@ -242,6 +248,7 @@ impl TerminalView {
         let font_size = config.font.size;
         Self {
             session: Rc::new(session),
+            colors_for: theme(),
             snapshot: None,
             focus,
             config,
@@ -1291,8 +1298,8 @@ impl TerminalView {
         let right = layout.bounds.right()
             - (layout.origin.x + layout.cell_w * f32::from(snap.cols))
             + px(4.0);
-        let ui = THEME.ui;
-        let r = THEME.radii;
+        let ui = theme().ui;
+        let r = theme().radii;
         let (icon, color) = match b.exit {
             Some(0) => ("✓", ui.success),
             Some(_) => ("✕", ui.danger),
@@ -1432,8 +1439,8 @@ impl TerminalView {
     fn completion_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let menu = self.editor.menu.as_ref()?;
         let paint = self.editor_paint.as_ref()?;
-        let ui = THEME.ui;
-        let r = THEME.radii;
+        let ui = theme().ui;
+        let r = theme().radii;
         let l = *self.layout.borrow();
         let items = &menu.completion.items;
         const VISIBLE: usize = 9;
@@ -1578,8 +1585,8 @@ impl TerminalView {
     /// The Ctrl+R panel, right above the prompt.
     fn history_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let p = self.history_panel.as_ref()?;
-        let ui = THEME.ui;
-        let r = THEME.radii;
+        let ui = theme().ui;
+        let r = theme().radii;
         let l = *self.layout.borrow();
         let (_, cursor_y) = self.cell_pos(0, self.editor_anchor.1);
         const VISIBLE: usize = 10;
@@ -2051,8 +2058,8 @@ impl TerminalView {
     }
 
     fn find_bar(&self, f: &FindState, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = THEME.ui;
-        let r = THEME.radii;
+        let ui = theme().ui;
+        let r = theme().radii;
         let total = f.state.matches.len();
         let count: SharedString = match (f.query.is_empty(), f.state.current) {
             (true, _) => "".into(),
@@ -2207,7 +2214,7 @@ impl TerminalView {
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = THEME.ui;
+        let ui = theme().ui;
         let info = self.tab_info();
         let scrolled_up = self
             .snapshot
@@ -2231,7 +2238,7 @@ impl TerminalView {
             .text_color(rgb(ui.text_muted))
             .overflow_hidden()
             .when(info.remote, |d| {
-                d.child(chip(info.title.clone(), THEME.terminal.ansi[6]))
+                d.child(chip(info.title.clone(), theme().terminal.ansi[6]))
             })
             .child(
                 div()
@@ -2247,7 +2254,7 @@ impl TerminalView {
                     }),
             )
             .when_some(info.branch.clone(), |d, branch| {
-                d.child(chip(branch, THEME.terminal.ansi[5]))
+                d.child(chip(branch, theme().terminal.ansi[5]))
             })
             .when(info.running, |d| {
                 d.child(
@@ -2258,7 +2265,7 @@ impl TerminalView {
                         .gap(px(5.0))
                         .px(px(7.0))
                         .py(px(4.0))
-                        .rounded(px(THEME.radii.bar))
+                        .rounded(px(theme().radii.bar))
                         .bg(rgb(ui.bg_raised))
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
@@ -2278,7 +2285,7 @@ impl TerminalView {
                         .gap(px(6.0))
                         .px(px(8.0))
                         .py(px(3.0))
-                        .rounded(px(THEME.radii.control))
+                        .rounded(px(theme().radii.control))
                         .text_color(rgb(ui.text_body))
                         .hover(|s| s.bg(rgb(ui.bg_raised)))
                         .child(format!("{} líneas abajo", group_thousands(n as usize)))
@@ -2293,7 +2300,7 @@ impl TerminalView {
 }
 
 fn chip(label: SharedString, dot: coral_theme::Rgb) -> impl IntoElement {
-    let ui = THEME.ui;
+    let ui = theme().ui;
     div()
         .flex()
         .flex_none()
@@ -2301,7 +2308,7 @@ fn chip(label: SharedString, dot: coral_theme::Rgb) -> impl IntoElement {
         .gap(px(5.0))
         .px(px(7.0))
         .py(px(4.0))
-        .rounded(px(THEME.radii.bar))
+        .rounded(px(theme().radii.bar))
         .bg(rgb(ui.bg_raised))
         .text_size(px(11.0))
         .font_weight(FontWeight::MEDIUM)
@@ -2325,6 +2332,11 @@ pub fn group_thousands(n: usize) -> String {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A new theme: the shell's colors follow, text already on screen too.
+        if !std::ptr::eq(self.colors_for, theme()) {
+            self.colors_for = theme();
+            self.session.set_colors(theme().terminal);
+        }
         self.pull_snapshot();
         self.check_exit(cx);
         self.refresh_process();
@@ -2350,11 +2362,11 @@ impl Render for TerminalView {
                 snap.cols,
                 snap.rows,
                 ghost.as_deref(),
-                THEME,
+                theme(),
             ));
         }
 
-        let ui = THEME.ui;
+        let ui = theme().ui;
         let entity = cx.entity();
         let snapshot = self.snapshot.clone();
         let session = self.session.clone();
@@ -2461,7 +2473,7 @@ impl Render for TerminalView {
                     editor: editor_paint.as_ref(),
                     editor_bg,
                 };
-                paint::paint_grid(&snap, &l, &font, px(font_size), THEME, &ov, window, cx);
+                paint::paint_grid(&snap, &l, &font, px(font_size), theme(), &ov, window, cx);
             },
         )
         .size_full();
