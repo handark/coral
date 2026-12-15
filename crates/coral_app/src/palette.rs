@@ -98,7 +98,7 @@ fn commands() -> Vec<Command> {
         cmd!("Copiar salida del comando", "⌘⇧C", act::CopyBlockOutput),
         cmd!("Explicar el último error con IA", "⌘⌥E", act::ExplainError),
         cmd!("Cómo arranco este proyecto", "", act::ShowProject),
-        cmd!("Conectar Claude (API key)", "", act::SetupAiKey),
+        cmd!("Conectar la IA (API key)", "", act::SetupAiKey),
         cmd!("Copiar el comando", "⌘⌥C", act::CopyBlockCommand),
         cmd!("Aumentar texto", "⌘+", act::IncreaseFontSize),
         cmd!("Reducir texto", "⌘-", act::DecreaseFontSize),

@@ -191,7 +191,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Explicar el último error con IA", ExplainError),
             MenuItem::action("Cómo arranco este proyecto", ShowProject),
-            MenuItem::action("Conectar Claude (API key)", SetupAiKey),
+            MenuItem::action("Conectar la IA (API key)", SetupAiKey),
             MenuItem::separator(),
             MenuItem::action("Mostrar u ocultar pestañas", ToggleSidebar),
             MenuItem::action("Ampliar panel", ToggleZoomPane),

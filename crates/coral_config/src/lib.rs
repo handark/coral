@@ -95,7 +95,13 @@ pub struct AiConfig {
     /// Off turns every AI feature off; the local ones (project card,
     /// next command from history) stay.
     pub enabled: bool,
-    /// Quick answers: `# pregunta` and unknown projects.
+    /// Who answers: anthropic, openai, gemini, openai-compatible or ollama.
+    pub provider: String,
+    /// Server address; empty uses the provider's. Required for
+    /// openai-compatible (`https://openrouter.ai/api/v1`).
+    pub base_url: String,
+    /// Quick answers: `# pregunta` and unknown projects. Empty: the
+    /// provider's usual one.
     pub fast_model: String,
     /// Error explanations.
     pub smart_model: String,
@@ -245,8 +251,10 @@ impl Default for AiConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            fast_model: "claude-haiku-5-5".into(),
-            smart_model: "claude-sonnet-5-5".into(),
+            provider: "anthropic".into(),
+            base_url: String::new(),
+            fast_model: String::new(),
+            smart_model: String::new(),
             monthly_limit_usd: 5.0,
             excluded_dirs: Vec::new(),
             project_card: true,
@@ -288,6 +296,24 @@ impl Config {
         c.terminal.scrollback = c.terminal.scrollback.min(1_000_000);
         if c.font.family.trim().is_empty() {
             c.font.family = FontConfig::default().family;
+        }
+        const PROVIDERS: &[&str] = &[
+            "",
+            "anthropic",
+            "claude",
+            "openai",
+            "gemini",
+            "google",
+            "openai-compatible",
+            "compatible",
+            "openai_compatible",
+            "ollama",
+        ];
+        if !PROVIDERS.contains(&c.ai.provider.trim().to_ascii_lowercase().as_str()) {
+            return Err(format!(
+                "[ai] provider = \"{}\": usa anthropic, openai, gemini, openai-compatible u ollama",
+                c.ai.provider
+            ));
         }
         Ok(c)
     }
@@ -370,6 +396,15 @@ pub fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_provider_is_checked() {
+        let c = Config::parse("[ai]\nprovider = \"ollama\"\n").unwrap();
+        assert_eq!(c.ai.provider, "ollama");
+        assert!(c.ai.fast_model.is_empty());
+        let e = Config::parse("[ai]\nprovider = \"mistral\"\n").unwrap_err();
+        assert!(e.contains("openai-compatible"));
+    }
 
     #[test]
     fn empty_file_is_defaults() {

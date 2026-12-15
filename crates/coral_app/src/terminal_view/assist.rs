@@ -74,6 +74,10 @@ impl TerminalView {
     fn ai_settings(&self) -> coral_ai::Settings {
         let a = &self.config.ai;
         coral_ai::Settings {
+            // Config::parse already rejected unknown names.
+            provider: coral_ai::Provider::parse(&a.provider)
+                .unwrap_or(coral_ai::Provider::Anthropic),
+            base_url: a.base_url.clone(),
             fast_model: a.fast_model.clone(),
             smart_model: a.smart_model.clone(),
             monthly_limit_usd: a.monthly_limit_usd,
@@ -365,7 +369,7 @@ impl TerminalView {
         let settings = self.ai_settings();
         self.start_ai(
             question.clone(),
-            "Preguntando a Claude…".into(),
+            format!("Preguntando a {}…", settings.provider.label()),
             cx,
             move || {
                 coral_ai::command_for(&settings, &ctx, &question).map(|a| {
@@ -438,9 +442,9 @@ impl TerminalView {
                             local: false,
                         }
                     }
-                    Err(AiError::NoKey) => {
+                    Err(AiError::NoKey(p)) => {
                         if v.editor.buf.is_empty() && v.editing() {
-                            v.editor.buf.set_text(&coral_ai::keychain_setup_command());
+                            v.editor.buf.set_text(&coral_ai::keychain_setup_command(p));
                         }
                         Panel::Setup
                     }
@@ -469,7 +473,7 @@ impl TerminalView {
         self.hovered_block = None;
         self.start_ai(
             title,
-            "Claude está leyendo la salida…".into(),
+            format!("{} está leyendo la salida…", reader(settings.provider)),
             cx,
             move || {
                 coral_ai::explain(&settings, &ctx, &failure).map(|e| {
@@ -519,10 +523,11 @@ impl TerminalView {
         _w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editing() {
+        let provider = self.ai_settings().provider;
+        if self.editing() && provider.keychain_account().is_some() {
             self.editor
                 .buf
-                .set_text(&coral_ai::keychain_setup_command());
+                .set_text(&coral_ai::keychain_setup_command(provider));
             self.editor.menu = None;
             self.editor_touched();
         }
@@ -593,14 +598,14 @@ impl TerminalView {
                             && let Some(s) = card.steps.first()
                         {
                             v.editor.next = Some(s.command.clone());
-                            v.assist.next_source = Some("primer paso según Claude");
+                            v.assist.next_source = Some("primer paso según la IA");
                         }
                     }
-                    Err(AiError::NoKey) => {
+                    Err(AiError::NoKey(p)) => {
                         v.assist.card = None;
                         v.assist.panel = Some(Panel::Setup);
                         if v.editor.buf.is_empty() && v.editing() {
-                            v.editor.buf.set_text(&coral_ai::keychain_setup_command());
+                            v.editor.buf.set_text(&coral_ai::keychain_setup_command(p));
                         }
                     }
                     Err(e) => card.error = Some(e.to_string()),
@@ -654,10 +659,15 @@ impl TerminalView {
         let mono = self.config.font.family.clone();
         let mut body = div().flex().flex_col().gap(px(6.0));
         let intro = if card.unknown {
-            "Hay un README pero ningún archivo que conozca. Claude puede leerlo y decirte cómo arrancarlo."
-                .to_owned()
+            format!(
+                "Hay un README pero ningún archivo que conozca. {} puede leerlo y decirte cómo arrancarlo.",
+                reader(self.ai_settings().provider)
+            )
         } else if card.receipt.is_some() {
-            "Según Claude, que leyó el README y los nombres de archivo. Para arrancarlo:".to_owned()
+            format!(
+                "Según {}, que leyó el README y los nombres de archivo. Para arrancarlo:",
+                self.ai_settings().provider.label()
+            )
         } else {
             format!(
                 "Lo deduje de {}. Para arrancarlo:",
@@ -759,7 +769,7 @@ impl TerminalView {
                     if card.loading {
                         "Leyendo el README…"
                     } else {
-                        "Preguntar a Claude"
+                        ask_label(self.ai_settings().provider)
                     },
                 )
                 .when(!card.loading, |d| {
@@ -866,17 +876,10 @@ impl TerminalView {
                 command.clone(),
                 format!("{footer} · esc cerrar"),
             ),
-            Panel::Setup => (
-                "✦",
-                ui.warning,
-                "Conecta Claude".into(),
-                "Para usar la IA guarda tu API key en el llavero de macOS. El comando ya está en el \
-                 editor: pulsa ↩ y pega la clave cuando la pida (no se mostrará). Después vuelve \
-                 a intentarlo. También sirve la variable ANTHROPIC_API_KEY."
-                    .into(),
-                None,
-                "La clave se crea en console.anthropic.com · esc cerrar".into(),
-            ),
+            Panel::Setup => {
+                let (title, body, footer) = setup_text(self.ai_settings().provider);
+                ("✦", ui.warning, title, body, None, footer)
+            }
             Panel::Error { title, message } => (
                 "!",
                 ui.danger,
@@ -1060,9 +1063,59 @@ fn receipt_line(r: &Receipt) -> String {
     s
 }
 
-/// `claude-haiku-5-5` → «Claude Haiku 5.5».
+/// Who reads: «Claude está leyendo…», «La IA está leyendo…».
+fn reader(p: coral_ai::Provider) -> String {
+    let l = p.label();
+    let mut c = l.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
+}
+
+fn ask_label(p: coral_ai::Provider) -> &'static str {
+    use coral_ai::Provider::*;
+    match p {
+        Anthropic => "Preguntar a Claude",
+        OpenAi => "Preguntar a OpenAI",
+        Gemini => "Preguntar a Gemini",
+        Compatible => "Preguntar a la IA",
+        Ollama => "Preguntar a Ollama",
+    }
+}
+
+/// Title, body and footer of the «connect your AI» panel.
+fn setup_text(p: coral_ai::Provider) -> (String, String, String) {
+    use coral_ai::Provider::*;
+    match p {
+        Ollama => (
+            "Ollama no necesita clave".into(),
+            "Coral habla con Ollama en este Mac, sin clave y sin que nada salga del equipo. \
+             Si no responde, abre Ollama o ejecuta `ollama serve`, y descarga un modelo con \
+             `ollama pull`."
+                .into(),
+            "Elige el modelo con fast_model y smart_model en [ai] · esc cerrar".into(),
+        ),
+        _ => {
+            let env = p.env_vars().first().copied().unwrap_or("");
+            (
+                format!("Conecta {}", p.label()),
+                format!(
+                    "Para usar la IA guarda tu API key en el llavero de macOS. El comando ya está \
+                     en el editor: pulsa ↩ y pega la clave cuando la pida (no se mostrará). \
+                     Después vuelve a intentarlo. También sirve la variable {env}."
+                ),
+                format!("La clave se crea en {} · esc cerrar", p.key_url()),
+            )
+        }
+    }
+}
+
+/// `claude-haiku-5-5` → «Claude Haiku 5.5»; other providers' ids stay as
+/// they are.
 fn model_name(id: &str) -> String {
-    let rest = id.strip_prefix("claude-").unwrap_or(id);
+    let Some(rest) = id.strip_prefix("claude-") else {
+        return id.to_owned();
+    };
     let mut parts = rest.split('-');
     let family = parts.next().unwrap_or("");
     let version: Vec<&str> = parts
@@ -1098,6 +1151,7 @@ mod tests {
         assert_eq!(model_name("claude-haiku-5-5"), "Claude Haiku 5.5");
         assert_eq!(model_name("claude-sonnet-5-5"), "Claude Sonnet 5.5");
         assert_eq!(model_name("claude-opus-4-8"), "Claude Opus 4.8");
+        assert_eq!(model_name("gpt-6-luna"), "gpt-6-luna");
     }
 
     #[test]

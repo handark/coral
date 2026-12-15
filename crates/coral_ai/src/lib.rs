@@ -1,16 +1,17 @@
-//! Claude for Coral.
+//! AI for Coral: Claude, OpenAI, Gemini, any OpenAI-compatible server or
+//! Ollama on this Mac (see [`provider`]).
 //!
-//! Three questions, each one request to the Messages API with a JSON
-//! schema for the answer:
+//! Three questions, each one request with a JSON schema for the answer:
 //! - a command from plain language (`# busca los .log grandes`);
 //! - why a command failed, and the fixed command;
 //! - how to start a project the local detector does not know.
 //!
 //! Nothing is sent without an API key, everything sent goes through
 //! [`redact`] first, folders can be excluded, and a monthly limit stops
-//! requests once reached. Rust has no official Anthropic SDK, so this
-//! speaks plain HTTP.
+//! requests once reached. Rust has no official SDK for these APIs, so
+//! this speaks plain HTTP.
 
+pub mod provider;
 pub mod redact;
 pub mod usage;
 
@@ -20,20 +21,21 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub use provider::{Provider, Tier};
 pub use redact::{Redacted, redact};
 
-const URL: &str = "https://api.anthropic.com/v1/messages";
-const API_VERSION: &str = "2026-10-21";
-/// Keychain item holding the key: service and account.
+/// Keychain service holding the keys; one account per provider.
 pub const KEYCHAIN_SERVICE: &str = "Coral";
-pub const KEYCHAIN_ACCOUNT: &str = "anthropic-api-key";
 
 /// What the user chose in `[ai]` of the config file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
-    /// Commands and project steps: quick answers.
+    pub provider: Provider,
+    /// Empty: the provider's usual address.
+    pub base_url: String,
+    /// Commands and project steps: quick answers. Empty: the provider's.
     pub fast_model: String,
-    /// Error explanations: more careful answers.
+    /// Error explanations: more careful answers. Empty: the provider's.
     pub smart_model: String,
     pub monthly_limit_usd: f64,
     /// Folders (and everything under them) never sent.
@@ -43,10 +45,36 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            fast_model: "claude-haiku-5-5".into(),
-            smart_model: "claude-sonnet-5-5".into(),
+            provider: Provider::Anthropic,
+            base_url: String::new(),
+            fast_model: String::new(),
+            smart_model: String::new(),
             monthly_limit_usd: 5.0,
             excluded_dirs: Vec::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// The model for a question: the configured one, unless it is empty or
+    /// clearly another provider's (`claude-…` after switching to OpenAI).
+    pub fn model(&self, tier: Tier) -> String {
+        let set = match tier {
+            Tier::Fast => &self.fast_model,
+            Tier::Smart => &self.smart_model,
+        }
+        .trim();
+        if set.is_empty() || self.provider.foreign_model(set) {
+            self.provider.default_model(tier).to_owned()
+        } else {
+            set.to_owned()
+        }
+    }
+
+    pub fn base_url(&self) -> String {
+        match self.base_url.trim() {
+            "" => self.provider.default_base_url().to_owned(),
+            b => b.to_owned(),
         }
     }
 }
@@ -54,7 +82,9 @@ impl Default for Settings {
 #[derive(Clone, Debug, PartialEq)]
 pub enum AiError {
     /// No key in the environment or the Keychain.
-    NoKey,
+    NoKey(Provider),
+    /// `[ai]` is missing something this provider needs.
+    Setup(String),
     OverBudget {
         spent: f64,
         limit: f64,
@@ -72,7 +102,8 @@ pub enum AiError {
 impl std::fmt::Display for AiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AiError::NoKey => write!(f, "Falta tu API key de Claude"),
+            AiError::NoKey(p) => write!(f, "Falta tu API key de {}", p.label()),
+            AiError::Setup(m) => write!(f, "{m}"),
             AiError::OverBudget { spent, limit } => write!(
                 f,
                 "Llegaste al límite de este mes ({} de {})",
@@ -81,7 +112,7 @@ impl std::fmt::Display for AiError {
             ),
             AiError::Excluded => write!(f, "Esta carpeta está excluida de la IA"),
             AiError::Http(m) => write!(f, "{m}"),
-            AiError::Refused => write!(f, "Claude no quiso responder a esto"),
+            AiError::Refused => write!(f, "La IA no quiso responder a esto"),
             AiError::BadAnswer(m) => write!(f, "Respuesta inesperada: {m}"),
         }
     }
@@ -96,20 +127,24 @@ pub fn usd(v: f64) -> String {
     }
 }
 
-/// The key from `ANTHROPIC_API_KEY`, else from the macOS Keychain.
-pub fn api_key() -> Option<String> {
-    if let Ok(k) = std::env::var("ANTHROPIC_API_KEY")
-        && !k.trim().is_empty()
-    {
-        return Some(k.trim().to_owned());
+/// The provider's key from its environment variable, else from the
+/// macOS Keychain.
+pub fn api_key(provider: Provider) -> Option<String> {
+    for var in provider.env_vars() {
+        if let Ok(k) = std::env::var(var)
+            && !k.trim().is_empty()
+        {
+            return Some(k.trim().to_owned());
+        }
     }
+    let account = provider.keychain_account()?;
     let out = std::process::Command::new("/usr/bin/security")
         .args([
             "find-generic-password",
             "-s",
             KEYCHAIN_SERVICE,
             "-a",
-            KEYCHAIN_ACCOUNT,
+            account,
             "-w",
         ])
         .stderr(std::process::Stdio::null())
@@ -121,8 +156,9 @@ pub fn api_key() -> Option<String> {
 
 /// The command that saves the key in the Keychain; `security` asks for it
 /// without showing it, so it never lands in history.
-pub fn keychain_setup_command() -> String {
-    format!("security add-generic-password -U -s {KEYCHAIN_SERVICE} -a {KEYCHAIN_ACCOUNT} -w")
+pub fn keychain_setup_command(provider: Provider) -> String {
+    let account = provider.keychain_account().unwrap_or("api-key");
+    format!("security add-generic-password -U -s {KEYCHAIN_SERVICE} -a {account} -w")
 }
 
 /// Whether `dir` is inside one of the excluded folders.
@@ -237,7 +273,7 @@ pub fn command_for(
     }
     let (v, receipt) = ask_json(
         settings,
-        &settings.fast_model,
+        Tier::Fast,
         &user,
         schema,
         ask.hidden + ctx_text.hidden,
@@ -303,7 +339,7 @@ pub fn explain(settings: &Settings, ctx: &Context, f: &Failure) -> Result<Explan
     ];
     let (v, receipt) = ask_json(
         settings,
-        &settings.smart_model,
+        Tier::Smart,
         &user,
         schema,
         ctx_text.hidden + cmd.hidden + out.hidden,
@@ -367,7 +403,7 @@ pub fn project_steps(
     ];
     let (v, receipt) = ask_json(
         settings,
-        &settings.fast_model,
+        Tier::Fast,
         &user,
         schema,
         readme.hidden + ctx_text.hidden,
@@ -397,39 +433,40 @@ pub fn project_steps(
     })
 }
 
-/// The request body. Kept apart so tests can check it without a network.
-pub fn request_body(model: &str, user: &str, schema: Value) -> Value {
-    let mut body = json!({
-        "model": model,
-        "max_tokens": 4096,
-        "system": SYSTEM,
-        "messages": [{"role": "user", "content": user}],
-        "output_config": {
-            "effort": "low",
-            "format": {"type": "json_schema", "schema": schema}
-        }
-    });
-    if uses_fallbacks(model) {
-        body["fallbacks"] = json!("default");
-    }
-    body
+/// Ollama with no model configured: the first one installed.
+fn ollama_model(base: &str, agent: &ureq::Agent) -> Result<String, AiError> {
+    let url = format!("{}/api/tags", base.trim_end_matches('/'));
+    let v: Value = agent
+        .get(&url)
+        .call()
+        .map_err(|_| ollama_down())?
+        .body_mut()
+        .read_json()
+        .map_err(|_| ollama_down())?;
+    v["models"][0]["name"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            AiError::Setup(
+                "Ollama no tiene ningún modelo. Descarga uno, por ejemplo `ollama pull qwen3`."
+                    .into(),
+            )
+        })
 }
 
-/// Models that take server-side fallbacks when a safety check declines.
-fn uses_fallbacks(model: &str) -> bool {
-    model.starts_with("claude-sonnet-5-5")
-        || model.starts_with("claude-opus-5")
-        || model.starts_with("claude-fable-5")
+fn ollama_down() -> AiError {
+    AiError::Http("Ollama no está abierto. Ábrelo o ejecuta `ollama serve`.".into())
 }
 
 fn ask_json(
     settings: &Settings,
-    model: &str,
+    tier: Tier,
     user: &str,
     schema: Value,
     hidden: usize,
     sent: Vec<String>,
 ) -> Result<(Value, Receipt), AiError> {
+    let p = settings.provider;
     let spent = usage::this_month();
     if spent >= settings.monthly_limit_usd {
         return Err(AiError::OverBudget {
@@ -437,77 +474,107 @@ fn ask_json(
             limit: settings.monthly_limit_usd,
         });
     }
-    let key = api_key().ok_or(AiError::NoKey)?;
-    let body = request_body(model, user, schema);
+    let key = api_key(p);
+    if key.is_none() && p.needs_key() {
+        return Err(AiError::NoKey(p));
+    }
+    let base = settings.base_url();
+    if base.is_empty() {
+        return Err(AiError::Setup(
+            "Falta `base_url` en [ai]: la dirección de tu proveedor, por ejemplo \
+             https://openrouter.ai/api/v1"
+                .into(),
+        ));
+    }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(90)))
         .http_status_as_error(false)
         .build()
         .into();
-    let mut req = agent
-        .post(URL)
-        .header("x-api-key", &key)
-        .header("anthropic-version", API_VERSION)
-        .header("content-type", "application/json");
-    if uses_fallbacks(model) {
-        req = req.header("anthropic-beta", "server-side-fallback-2026-07-01");
+    let mut model = settings.model(tier);
+    if model.is_empty() {
+        model = match p {
+            Provider::Ollama => ollama_model(&base, &agent)?,
+            _ => {
+                return Err(AiError::Setup(
+                    "Falta el modelo: pon `fast_model` y `smart_model` en [ai].".into(),
+                ));
+            }
+        };
     }
-    let mut resp = req
-        .send_json(&body)
-        .map_err(|e| AiError::Http(format!("Sin conexión con Claude: {e}")))?;
-    let status = resp.status().as_u16();
-    let v: Value = resp
-        .body_mut()
-        .read_json()
-        .map_err(|e| AiError::Http(format!("Respuesta ilegible ({status}): {e}")))?;
-    if status != 200 {
-        return Err(AiError::Http(http_message(status, &v)));
+    let mut last = String::new();
+    for attempt in 0..provider::attempts(p) {
+        let req = provider::build(&provider::Ask {
+            provider: p,
+            base_url: &base,
+            key: key.as_deref(),
+            model: &model,
+            system: SYSTEM,
+            user,
+            schema: &schema,
+            attempt,
+        });
+        let mut http = agent
+            .post(&req.url)
+            .header("content-type", "application/json");
+        for (h, v) in &req.headers {
+            http = http.header(*h, v);
+        }
+        let mut resp = match http.send_json(&req.body) {
+            Ok(r) => r,
+            Err(_) if p == Provider::Ollama => return Err(ollama_down()),
+            Err(e) => {
+                return Err(AiError::Http(format!(
+                    "Sin conexión con {}: {e}",
+                    p.label()
+                )));
+            }
+        };
+        let status = resp.status().as_u16();
+        let v: Value = resp
+            .body_mut()
+            .read_json()
+            .map_err(|e| AiError::Http(format!("Respuesta ilegible ({status}): {e}")))?;
+        // A 400 is often a server that does not take the strict schema:
+        // try the next, looser shape.
+        if status == 400 && attempt + 1 < provider::attempts(p) {
+            last = provider::http_message(p, status, &v, &model);
+            continue;
+        }
+        if status != 200 {
+            return Err(AiError::Http(provider::http_message(p, status, &v, &model)));
+        }
+        let reply = provider::parse(p, &model, &v);
+        let cost = usage::cost(p, &reply.model, reply.input_tokens, reply.output_tokens);
+        let month = usage::add(cost);
+        if reply.refused {
+            return Err(AiError::Refused);
+        }
+        if reply.truncated {
+            return Err(AiError::BadAnswer("respuesta cortada".into()));
+        }
+        let parsed = provider::extract_json(&reply.text)
+            .ok_or_else(|| AiError::BadAnswer(one_line(&reply.text)))?;
+        return Ok((
+            parsed,
+            Receipt {
+                model: reply.model,
+                cost_usd: cost,
+                month_usd: month,
+                hidden,
+                sent,
+            },
+        ));
     }
-    let used_model = v["model"].as_str().unwrap_or(model).to_owned();
-    let cost = usage::cost(
-        &used_model,
-        v["usage"]["input_tokens"].as_u64().unwrap_or(0)
-            + v["usage"]["cache_creation_input_tokens"]
-                .as_u64()
-                .unwrap_or(0),
-        v["usage"]["output_tokens"].as_u64().unwrap_or(0),
-    );
-    let month = usage::add(cost);
-    match v["stop_reason"].as_str() {
-        Some("refusal") => return Err(AiError::Refused),
-        Some("max_tokens") => return Err(AiError::BadAnswer("respuesta cortada".into())),
-        _ => {}
-    }
-    let text = v["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|b| b["type"] == "text")
-        .filter_map(|b| b["text"].as_str())
-        .collect::<String>();
-    let parsed: Value =
-        serde_json::from_str(&text).map_err(|e| AiError::BadAnswer(e.to_string()))?;
-    Ok((
-        parsed,
-        Receipt {
-            model: used_model,
-            cost_usd: cost,
-            month_usd: month,
-            hidden,
-            sent,
-        },
-    ))
+    Err(AiError::Http(last))
 }
 
-fn http_message(status: u16, v: &Value) -> String {
-    let detail = v["error"]["message"].as_str().unwrap_or("");
-    match status {
-        401 => "Claude no acepta la API key; revísala".into(),
-        403 => "Tu cuenta no tiene permiso para este modelo".into(),
-        404 => format!("Modelo no encontrado. {detail}"),
-        429 => "Demasiadas peticiones; prueba en un momento".into(),
-        500..=599 => "Claude no está disponible ahora; prueba en un momento".into(),
-        _ => format!("Error {status}: {detail}"),
+fn one_line(s: &str) -> String {
+    let first: String = s.lines().next().unwrap_or("").chars().take(80).collect();
+    if first.is_empty() {
+        "vacía".into()
+    } else {
+        first
     }
 }
 
@@ -516,16 +583,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn body_has_schema_effort_and_fallbacks_where_supported() {
-        let schema = json!({"type": "object"});
-        let b = request_body("claude-sonnet-5-5", "hola", schema.clone());
-        assert_eq!(b["output_config"]["effort"], "low");
-        assert_eq!(b["output_config"]["format"]["type"], "json_schema");
-        assert_eq!(b["fallbacks"], "default");
-        assert!(b.get("temperature").is_none());
-        assert!(b.get("thinking").is_none());
-        let b = request_body("claude-haiku-5-5", "hola", schema);
-        assert!(b.get("fallbacks").is_none());
+    fn models_fall_back_to_the_providers_own() {
+        let mut s = Settings::default();
+        assert_eq!(s.model(Tier::Fast), "claude-haiku-5-5");
+        s.provider = Provider::OpenAi;
+        s.fast_model = "claude-haiku-5-5".into();
+        assert_eq!(s.model(Tier::Fast), "gpt-6-luna");
+        s.smart_model = "gpt-6.3-astra".into();
+        assert_eq!(s.model(Tier::Smart), "gpt-6.3-astra");
+        assert_eq!(s.base_url(), "https://api.openai.com/v1");
+        s.provider = Provider::Compatible;
+        assert_eq!(s.base_url(), "");
+    }
+
+    #[test]
+    fn each_provider_has_its_own_keychain_account() {
+        assert!(keychain_setup_command(Provider::Anthropic).contains("-a anthropic-api-key"));
+        assert!(keychain_setup_command(Provider::Gemini).contains("-a gemini-api-key"));
+        assert!(!keychain_setup_command(Provider::OpenAi).contains("anthropic"));
     }
 
     #[test]

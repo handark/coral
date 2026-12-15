@@ -7,6 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::Provider;
+
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Month {
     month: String,
@@ -26,28 +28,65 @@ fn path() -> PathBuf {
         .join("ai-usage.json")
 }
 
-/// Dollars per million tokens: (input, output).
-fn price(model: &str) -> (f64, f64) {
-    if model.starts_with("claude-haiku-5") {
-        (0.10, 0.50)
-    } else if model.starts_with("claude-haiku") {
-        (1.0, 5.0)
-    } else if model.starts_with("claude-opus-5-5") {
-        (4.0, 20.0)
-    } else if model.starts_with("claude-opus") {
-        (5.0, 25.0)
-    } else if model.starts_with("claude-sonnet-5") {
-        (2.0, 10.0)
-    } else if model.starts_with("claude-fable") || model.starts_with("claude-mythos") {
-        (10.0, 50.0)
-    } else {
-        // Sonnet, and anything unknown at Sonnet's price.
-        (3.0, 15.0)
+/// Dollars per million tokens (input, output) for models with a known
+/// price; `None` for the rest.
+fn known_price(model: &str) -> Option<(f64, f64)> {
+    // OpenRouter and similar prefix the vendor: «openai/gpt-6-luna».
+    let m = model.rsplit('/').next().unwrap_or(model);
+    let table: &[(&str, (f64, f64))] = &[
+        ("claude-haiku-5", (0.10, 0.50)),
+        ("claude-haiku", (1.0, 5.0)),
+        ("claude-opus-5-5", (4.0, 20.0)),
+        ("claude-opus", (5.0, 25.0)),
+        ("claude-sonnet-5", (2.0, 10.0)),
+        ("claude-sonnet", (3.0, 15.0)),
+        ("claude-fable-5-2", (8.0, 40.0)),
+        ("claude-fable", (10.0, 50.0)),
+        ("claude-mythos", (10.0, 50.0)),
+        ("gpt-6-luna", (0.10, 0.50)),
+        ("gpt-5.6-luna", (0.20, 1.20)),
+        ("gpt-5.4-nano", (0.20, 1.25)),
+        ("gpt-5.4-mini", (0.75, 4.50)),
+        ("gpt-6.1-terra", (1.0, 5.0)),
+        ("gpt-5.6-terra", (2.0, 12.0)),
+        ("gpt-6.2-sol", (2.0, 10.0)),
+        ("gpt-6-sol", (2.0, 10.0)),
+        ("gpt-5.6-sol", (5.0, 30.0)),
+        ("gpt-6.3-astra", (8.0, 40.0)),
+        ("gpt-6-astra", (10.0, 50.0)),
+        ("gpt-5.5", (5.0, 30.0)),
+        ("gpt-5.4", (2.50, 15.0)),
+        ("gemini-3.1-flash-lite", (0.25, 1.50)),
+        ("gemini-3.5-flash-lite", (0.30, 2.50)),
+        ("gemini-3.8-flash", (1.50, 7.50)),
+        ("gemini-3.6-flash", (1.50, 7.50)),
+        ("gemini-4-hydrogen", (1.50, 7.50)),
+        ("gemini-4-neon", (3.0, 15.0)),
+        ("gemini-4-carbon", (4.0, 20.0)),
+        ("gemini-3.1-pro", (2.0, 12.0)),
+    ];
+    // Longest matching prefix wins («gpt-6-sol» before «gpt-6»).
+    table
+        .iter()
+        .filter(|(prefix, _)| m.starts_with(prefix))
+        .max_by_key(|(prefix, _)| prefix.len())
+        .map(|(_, p)| *p)
+}
+
+/// Dollars per million tokens: (input, output). Models on this Mac are
+/// free; an unknown hosted model counts at a mid price so the monthly
+/// limit still holds, except on compatible servers, which are often
+/// local (LM Studio) and whose prices Coral can't know.
+fn price(provider: Provider, model: &str) -> (f64, f64) {
+    match provider {
+        Provider::Ollama => (0.0, 0.0),
+        Provider::Compatible => known_price(model).unwrap_or((0.0, 0.0)),
+        _ => known_price(model).unwrap_or((3.0, 15.0)),
     }
 }
 
-pub fn cost(model: &str, input_tokens: u64, output_tokens: u64) -> f64 {
-    let (i, o) = price(model);
+pub fn cost(provider: Provider, model: &str, input_tokens: u64, output_tokens: u64) -> f64 {
+    let (i, o) = price(provider, model);
     (input_tokens as f64 * i + output_tokens as f64 * o) / 1_000_000.0
 }
 
@@ -123,8 +162,15 @@ mod tests {
 
     #[test]
     fn haiku_is_cheap_and_unknown_is_not_free() {
-        assert!((cost("claude-haiku-5-5", 1_000_000, 0) - 0.10).abs() < 1e-9);
-        assert!((cost("claude-sonnet-5-5", 0, 1_000_000) - 10.0).abs() < 1e-9);
-        assert!(cost("some-new-model", 1000, 1000) > 0.0);
+        let a = Provider::Anthropic;
+        assert!((cost(a, "claude-haiku-5-5", 1_000_000, 0) - 0.10).abs() < 1e-9);
+        assert!((cost(a, "claude-sonnet-5-5", 0, 1_000_000) - 10.0).abs() < 1e-9);
+        assert!(cost(a, "some-new-model", 1000, 1000) > 0.0);
+        assert!((cost(Provider::OpenAi, "gpt-6-luna", 1_000_000, 0) - 0.10).abs() < 1e-9);
+        assert!((cost(Provider::OpenAi, "gpt-6-sol", 0, 1_000_000) - 10.0).abs() < 1e-9);
+        let or = cost(Provider::Compatible, "openai/gpt-6.2-sol", 1_000_000, 0);
+        assert!((or - 2.0).abs() < 1e-9);
+        assert_eq!(cost(Provider::Compatible, "qwen3-local", 5000, 5000), 0.0);
+        assert_eq!(cost(Provider::Ollama, "gpt-6-luna", 5000, 5000), 0.0);
     }
 }
