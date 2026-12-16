@@ -1,50 +1,57 @@
 # Coral
 
-A macOS terminal that takes the best of Warp (blocks, IDE-style editor, AI
-suggestions) and Ghostty (speed, native feel, shell integration), written in
-Rust on GPUI. See [PLAN.md](PLAN.md) for the full plan.
+La terminal de tu Mac, repensada. Coral junta lo mejor de Warp (bloques de
+comandos, un editor de verdad en el prompt, IA cuando la pides) y de Ghostty
+(velocidad, aspecto nativo, integración con la shell). Está escrita en Rust
+sobre GPUI y usa libghostty-vt para entender lo que imprimen los programas.
 
-Status: **Phase 0**. Two measured prototypes and the design tokens. No app yet.
+- **Bloques:** cada comando y su salida son una unidad que puedes copiar,
+  recorrer y explicar.
+- **Editor en el prompt:** colores, Tab, sugerencias de tu historial y Ctrl+R.
+- **IA opcional y de tu elección:** Claude, OpenAI, Gemini, cualquier
+  servicio compatible con OpenAI, u Ollama en tu Mac sin que nada salga del
+  equipo. Escribe `# lo que quieres hacer` o pulsa «Explicar» en un error.
+- **SSH con bloques y editor**, sin instalar nada en el servidor.
+- **Más de 800 temas** (los de Ghostty y Warp que tengas), con vista previa.
+- **Accesible:** VoiceOver y «Aumentar contraste».
 
-## Layout
+## Descargar
 
-| Path | What |
-|---|---|
-| `crates/coral_theme` | Design tokens (colors, type, spacing, motion) and the Coral Dark theme, with WCAG contrast tests |
-| `spikes/spike_common` | Shared spike code: PTY session, GPUI terminal view, key encoding, benchmark harness |
-| `spikes/spike_ghostty` | Prototype on `libghostty-vt` |
-| `spikes/spike_alacritty` | Prototype on `alacritty_terminal` |
-| `bench-results/` | Raw benchmark JSON |
-| `docs/adr/` | Architecture decisions |
-| `design/` | HTML mockups |
+La última versión está en
+[Releases](https://github.com/handark/coral/releases). Abre el `.dmg` y
+arrastra Coral a Aplicaciones. Necesita macOS 13 o posterior y un Mac con
+Apple silicon.
 
-## Build
+Mientras la app no esté notarizada por Apple, macOS la bloquea la primera
+vez. Ábrela así: clic derecho sobre Coral → **Abrir**, o en Ajustes del
+Sistema → Privacidad y seguridad → **Abrir igualmente**.
 
-Requirements: macOS, Rust (stable), Homebrew `zig@0.15` (keg-only). Xcode is
-not required; GPUI compiles its Metal shaders at runtime.
+## Configuración
+
+`⌘,` abre `~/.config/coral/config.toml`, con cada opción comentada. Los
+cambios se aplican al guardar.
+
+## Compilar
+
+Requisitos: macOS, Rust estable y `zig@0.15` de Homebrew (no hace falta Xcode).
 
 ```bash
 brew install zig@0.15
 script/cargo build --release
+script/bundle          # Coral.app y el .dmg en target/release/
 ```
 
-Always build through `script/cargo`: it puts Zig 0.15 first in `PATH`.
+`script/cargo` es `cargo` con el Zig correcto en el PATH. Las decisiones de
+arquitectura están en [docs/adr](docs/adr) y el plan en [PLAN.md](PLAN.md).
 
-## Run the prototypes
+## Licencia
 
-```bash
-target/release/spike_ghostty            # window running your $SHELL
-target/release/spike_alacritty
-target/release/spike_ghostty --bench    # headless benchmark, prints JSON
-```
+Coral © 2026 José Luis Orozco. Software libre bajo la
+[GPL-3.0-only](LICENSE), con términos adicionales de la sección 7 que están
+en [NOTICE](NOTICE):
 
-Environment knobs: `CORAL_FONT` (default Menlo), `CORAL_OPACITY` (default 0.94,
-below 1 enables blur).
+- las versiones modificadas conservan la atribución de «Acerca de Coral»;
+- y usan su propio nombre, icono e identificador, sin presentarse como Coral.
 
-## Checks
-
-```bash
-script/cargo fmt --all --check
-script/cargo clippy --workspace --all-targets -- -D warnings
-script/cargo test --workspace
-```
+Las licencias de las bibliotecas que usa Coral están en
+[THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).

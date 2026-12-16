@@ -1,5 +1,6 @@
 //! Coral: a macOS terminal.
 
+mod about;
 mod actions;
 mod git;
 mod history;

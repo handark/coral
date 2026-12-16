@@ -3,9 +3,9 @@ resolver = "3"
 members = ["crates/*", "spikes/*"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "GPL-3.0-only"
 publish = false
 
 [workspace.dependencies]

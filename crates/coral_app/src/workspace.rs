@@ -60,6 +60,8 @@ pub struct Workspace {
     palette: Option<Entity<crate::palette::Palette>>,
     _palette_sub: Option<Subscription>,
     theme_picker: Option<Entity<crate::theme_picker::ThemePicker>>,
+    about: Option<Entity<crate::about::About>>,
+    _about_sub: Option<Subscription>,
     _theme_picker_sub: Option<Subscription>,
     /// The theme config.toml names, when no such theme exists.
     theme_missing: Option<String>,
@@ -86,6 +88,8 @@ impl Workspace {
             palette: None,
             _palette_sub: None,
             theme_picker: None,
+            about: None,
+            _about_sub: None,
             _theme_picker_sub: None,
             theme_missing: None,
             _appearance: None,
@@ -424,6 +428,27 @@ impl Workspace {
             self.theme_missing = name;
             cx.notify();
         }
+    }
+
+    // ---- about ----------------------------------------------------------
+
+    fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.about.is_some() {
+            return;
+        }
+        let about = cx.new(|cx| crate::about::About::new(window, cx));
+        self._about_sub = Some(cx.subscribe_in(
+            &about,
+            window,
+            |ws, _, _: &crate::about::Close, window, cx| {
+                ws.about = None;
+                ws._about_sub = None;
+                ws.focus_active(window, cx);
+                cx.notify();
+            },
+        ));
+        self.about = Some(about);
+        cx.notify();
     }
 
     // ---- theme picker ---------------------------------------------------
@@ -961,7 +986,7 @@ pub fn kbd(label: &'static str) -> impl IntoElement {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = theme().ui;
-        if self.palette.is_none() && self.theme_picker.is_none() {
+        if self.palette.is_none() && self.theme_picker.is_none() && self.about.is_none() {
             self.sync_focus(window, cx);
         }
         let Some(tab) = self.tabs.get(self.active) else {
@@ -1079,6 +1104,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|ws, _: &act::CommandPalette, w, cx| ws.toggle_palette(w, cx)))
             .on_action(cx.listener(|ws, _: &act::SelectTheme, w, cx| ws.toggle_theme_picker(w, cx)))
+            .on_action(cx.listener(|ws, _: &act::About, w, cx| ws.show_about(w, cx)))
             .on_action(cx.listener(|_, _: &act::Minimize, w, _| w.minimize_window()))
             .on_action(cx.listener(|_, _: &act::ToggleFullScreen, w, _| w.toggle_fullscreen()))
             .when(self.sidebar, |d| d.child(self.sidebar(cx)))
@@ -1102,6 +1128,7 @@ impl Render for Workspace {
             )
             .when_some(self.palette.clone(), |d, p| d.child(p))
             .when_some(self.theme_picker.clone(), |d, p| d.child(p))
+            .when_some(self.about.clone(), |d, a| d.child(a))
             .into_any_element()
     }
 }

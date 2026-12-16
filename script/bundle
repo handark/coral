@@ -20,6 +20,8 @@ script/cargo build --release -p coral_app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$OUT/coral" "$APP/Contents/MacOS/Coral"
+script/licenses >/dev/null
+cp LICENSE NOTICE THIRD_PARTY_LICENSES.txt "$APP/Contents/Resources/"
 
 # Icon: the SVG drawn at 1024 px, then every size macOS asks for.
 TMP=$(mktemp -d)
@@ -59,7 +61,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-  <key>NSHumanReadableCopyright</key><string>Coral</string>
+  <key>NSHumanReadableCopyright</key><string>© 2026 José Luis Orozco · GPL-3.0-only</string>
 </dict>
 </plist>
 PLIST

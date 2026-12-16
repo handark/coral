@@ -13,6 +13,7 @@ pub struct ConnectSsh {
 actions!(
     coral,
     [
+        About,
         Quit,
         Hide,
         HideOthers,
@@ -147,6 +148,8 @@ pub fn bind_keys(cx: &mut App) {
 pub fn menus() -> Vec<Menu> {
     vec![
         Menu::new("Coral").items([
+            MenuItem::action("Acerca de Coral", About),
+            MenuItem::separator(),
             MenuItem::action("Ajustes…", OpenConfig),
             MenuItem::action("Temas…", SelectTheme),
             MenuItem::separator(),

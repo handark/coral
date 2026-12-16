@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Writes THIRD_PARTY_LICENSES.txt: the license of every crate built into
+# Coral.app, with the texts each crate ships, plus the bundled font.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+script/cargo metadata --format-version 1 --filter-platform aarch64-apple-darwin \
+  | python3 -c '
+import json, os, sys
+m = json.load(sys.stdin)
+nodes = {n["id"]: n for n in m["resolve"]["nodes"]}
+pkgs = {p["id"]: p for p in m["packages"]}
+root = next(p["id"] for p in m["packages"] if p["name"] == "coral_app")
+seen, stack = set(), [root]
+while stack:
+    i = stack.pop()
+    if i in seen:
+        continue
+    seen.add(i)
+    for d in nodes[i]["deps"]:
+        if any(k["kind"] in (None, "build") for k in d["dep_kinds"]):
+            stack.append(d["pkg"])
+out = ["Licencias de terceros / Third-party licenses", "",
+       "Coral (GPL-3.0-only) includes the following open-source software.", ""]
+names = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE")
+MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE."""
+texts = {}
+for p in sorted((pkgs[i] for i in seen if not pkgs[i]["name"].startswith("coral")),
+                key=lambda p: (p["name"], p["version"])):
+    out.append("=" * 72)
+    out.append("%s %s  (%s)" % (p["name"], p["version"], p.get("license") or "see text"))
+    if p.get("repository"):
+        out.append(p["repository"])
+    out.append("=" * 72)
+    d = os.path.dirname(p["manifest_path"])
+    files = sorted(f for f in os.listdir(d) if f.upper().startswith(names))
+    for f in files:
+        path = os.path.join(d, f)
+        if os.path.isfile(path):
+            text = open(path, errors="replace").read().strip()
+            key = " ".join(text.split())
+            if key in texts:
+                out.append("--- %s: same text as %s above ---" % (f, texts[key]))
+            else:
+                texts[key] = "%s %s" % (p["name"], f)
+                out.append("--- %s ---" % f)
+                out.append(text)
+    if not files:
+        authors = ", ".join(p.get("authors") or []) or "the %s authors" % p["name"]
+        out.append("Copyright (c) %s" % authors)
+        if "MIT" in (p.get("license") or ""):
+            out.append("")
+            out.append("--- MIT license, chosen from the options above ---")
+            out.append(MIT)
+    if p["name"] == "libghostty-vt-sys":
+        out.append("")
+        out.append("This crate builds Ghostty (https://github.com/ghostty-org/ghostty):")
+        out.append("Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors")
+        out.append("")
+        out.append(MIT)
+    out.append("")
+out.append("=" * 72)
+out.append("Symbols Nerd Font Mono (MIT), bundled font")
+out.append("=" * 72)
+out.append(open("crates/coral_app/assets/fonts/SymbolsNerdFont-LICENSE.txt").read().strip())
+open("THIRD_PARTY_LICENSES.txt", "w").write("\n".join(out) + "\n")
+print(f"{len(seen) - 1} paquetes en THIRD_PARTY_LICENSES.txt")
+'

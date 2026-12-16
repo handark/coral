@@ -1,0 +1,53 @@
+Coral
+Copyright (C) 2026 José Luis Orozco
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, version 3 only (GPL-3.0-only), with the additional
+terms below. See the LICENSE file for the full license text.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+more details.
+
+
+ADDITIONAL TERMS UNDER SECTION 7 OF THE GNU GPL VERSION 3
+
+These terms supplement the GPL-3.0 as permitted by its section 7. They
+apply to this work and to every work based on it.
+
+1. Attribution (section 7, paragraph b). The "Acerca de Coral" (About)
+   panel and the Appropriate Legal Notices of the program must keep, in a
+   place reasonably visible to users, the notice
+   "Coral © 2026 José Luis Orozco", the name of the license and a link to
+   the original source code (https://github.com/handark/coral). A modified
+   version may add its own notices next to it, for example
+   "Based on Coral by José Luis Orozco".
+
+2. Modified versions must be marked as different (section 7, paragraph c).
+   Anyone who distributes a modified version must give it a name, an icon
+   and a bundle identifier different from the original, and must not
+   present it as the original Coral or as made or endorsed by its author.
+
+3. Names and marks (section 7, paragraph e). This license grants no rights
+   to use the name "Coral" as the name of a terminal, the Coral icon, or
+   the bundle identifier "app.coral.terminal", except as needed to
+   describe where a work comes from (for example, "based on Coral").
+   Unmodified copies of the original program may keep its name and icon.
+
+
+TERCEROS / THIRD PARTIES
+
+Coral is built on open-source libraries, among them GPUI (Apache-2.0) and
+libghostty-vt (MIT), and bundles Symbols Nerd Font (MIT). Their licenses are
+listed in THIRD_PARTY_LICENSES.txt, which also ships inside Coral.app.
+
+
+RESUMEN EN ESPAÑOL (la versión en inglés es la que vale)
+
+Coral es software libre bajo la GPL-3.0-only, sin ninguna garantía. Además:
+las versiones modificadas deben conservar en «Acerca de Coral» la atribución
+«Coral © 2026 José Luis Orozco», la licencia y el enlace al código original,
+y deben usar un nombre, un icono y un identificador propios, sin presentarse
+como el Coral original.
