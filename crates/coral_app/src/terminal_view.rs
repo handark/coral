@@ -29,7 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::actions as act;
 use crate::history_panel::HistoryPanel;
 use crate::input::{KeyMods, Route, route};
-use crate::paint::{self, Layout, Overlays, rgb, rgba};
+use crate::paint::{self, Layout, Overlays, rgb, rgba, selection_line};
 use crate::prompt::{EditorPaint, Effect, PromptEditor};
 
 mod assist;
@@ -67,6 +67,15 @@ fn theme() -> &'static Theme {
 const UI_FONT: &str = ".SystemUIFont";
 /// Shell names that mean "nothing running".
 const SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "-zsh", "login"];
+
+/// A shell started on its own (`bash`, `zsh -l`), as opposed to one running
+/// a script: closing it loses nothing.
+fn bare_shell(command: &str) -> bool {
+    let mut words = command.split_whitespace();
+    let name = words.next().unwrap_or("");
+    let name = name.rsplit('/').next().unwrap_or(name);
+    SHELLS.contains(&name) && words.all(|w| w.starts_with('-'))
+}
 
 /// Emitted when the shell exits, so the window can close the tab.
 pub struct Exited;
@@ -143,6 +152,8 @@ pub struct TerminalView {
     branch: Option<String>,
     running_since: Option<Instant>,
     dim: bool,
+    /// This pane has the focus of a split tab.
+    lead: bool,
     exited: bool,
     selected_block: Option<u64>,
     hovered_block: Option<u64>,
@@ -266,6 +277,7 @@ impl TerminalView {
             branch: None,
             running_since: None,
             dim: false,
+            lead: false,
             exited: false,
             selected_block: None,
             hovered_block: None,
@@ -749,16 +761,24 @@ impl TerminalView {
     }
 
     fn paste(&mut self, _: &act::Paste, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
-            return;
-        };
+        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+            self.paste_text(&text, cx);
+        }
+    }
+
+    fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let line = crate::palette::search_text(text);
         if let Some(find) = self.find.as_mut() {
-            let line = text.lines().next().unwrap_or_default();
             if std::mem::take(&mut find.replace_on_type) {
                 find.query.clear();
             }
             find.query.push_str(line);
             self.run_search(cx);
+            return;
+        }
+        if let Some(p) = self.history_panel.as_mut() {
+            p.type_text(line);
+            cx.notify();
             return;
         }
         if self.editing() {
@@ -768,7 +788,7 @@ impl TerminalView {
             return;
         }
         let bracketed = self.snapshot.as_ref().is_some_and(|s| s.bracketed_paste);
-        self.send_input(&paste::encode(&text, bracketed));
+        self.send_input(&paste::encode(text, bracketed));
     }
 
     fn select_all(&mut self, _: &act::SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
@@ -853,13 +873,31 @@ impl TerminalView {
     }
 
     fn editing(&self) -> bool {
-        if !(self.config.terminal.editor && self.config.terminal.shell_integration) {
-            return false;
+        self.config.terminal.editor && self.at_prompt()
+    }
+
+    /// True while the shell waits for a command, whoever edits it.
+    fn at_prompt(&self) -> bool {
+        self.config.terminal.shell_integration
+            && self.snapshot.as_deref().is_some_and(|snap| {
+                !snap.alt_screen && snap.blocks.last().is_some_and(|b| b.output_row.is_none())
+            })
+    }
+
+    /// What closing this terminal would stop; nothing while at the prompt.
+    pub fn running_program(&mut self) -> Option<String> {
+        self.pull_snapshot();
+        if self.exited || self.session.has_exited() || self.at_prompt() {
+            return None;
         }
-        let Some(snap) = self.snapshot.as_deref() else {
-            return false;
-        };
-        !snap.alt_screen && snap.blocks.last().is_some_and(|b| b.output_row.is_none())
+        let block = self.snapshot.as_deref().and_then(|s| s.blocks.last());
+        if let Some(b) = block.filter(|b| b.running() && !b.command.trim().is_empty()) {
+            let line = b.command.trim().lines().next().unwrap_or("");
+            return (!bare_shell(&b.command)).then(|| assist::one_line(line, 48));
+        }
+        // No shell integration: go by the program in the foreground.
+        let name = self.session.process_info()?.name;
+        (!name.is_empty() && !SHELLS.contains(&name.as_str())).then_some(name)
     }
 
     /// After an edit: back to the live screen, new commands if the shell
@@ -1199,6 +1237,8 @@ impl TerminalView {
         self.sync_editor(cx);
         if let Some(t) = step.strip_prefix("type:") {
             self.insert_text(t, cx);
+        } else if let Some(t) = step.strip_prefix("paste:") {
+            self.paste_text(t, cx);
         } else if let Some((c, r)) = step.strip_prefix("click:").and_then(|t| t.split_once(',')) {
             // Scripted click at a cell, for programs that read the mouse.
             if self.reports_mouse(false) {
@@ -1234,7 +1274,9 @@ impl TerminalView {
                 }
                 key = rest;
             }
-            if self.history_panel.is_some() {
+            if self.find.is_some() {
+                self.find_key(key, mods.shift, mods.alt, cx);
+            } else if self.history_panel.is_some() {
                 self.history_key(key, mods, cx);
             } else if self.editing() {
                 self.editor_key(key, mods, cx);
@@ -1243,8 +1285,10 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Only at the prompt: anywhere else a program would get the keys.
     fn rerun_block(&mut self, b: &BlockInfo) {
-        if b.command.is_empty() {
+        self.pull_snapshot();
+        if b.command.is_empty() || !self.at_prompt() {
             return;
         }
         let bracketed = self.snapshot.as_ref().is_some_and(|s| s.bracketed_paste);
@@ -1301,7 +1345,7 @@ impl TerminalView {
         let ui = theme().ui;
         let r = theme().radii;
         let (icon, color) = match b.exit {
-            Some(0) => ("✓", ui.success),
+            Some(0) => ("✓", ui.success_bright),
             Some(_) => ("✕", ui.danger),
             None => ("•", ui.text_muted),
         };
@@ -1333,6 +1377,7 @@ impl TerminalView {
         };
         let (b1, b2, b3, b4) = (b.clone(), b.clone(), b.clone(), b.clone());
         let failed = b.failed() && self.editing();
+        let at_prompt = self.at_prompt();
         Some(
             div()
                 .absolute()
@@ -1380,12 +1425,14 @@ impl TerminalView {
                         },
                     )),
                 )
-                .child(
-                    button("blk-rerun", "Repetir").on_click(cx.listener(move |v, _, _, cx| {
-                        v.rerun_block(&b3);
-                        cx.notify();
-                    })),
-                )
+                .when(at_prompt, |d| {
+                    d.child(button("blk-rerun", "Repetir").on_click(cx.listener(
+                        move |v, _, _, cx| {
+                            v.rerun_block(&b3);
+                            cx.notify();
+                        },
+                    )))
+                })
                 .when(failed, |d| {
                     d.child(
                         button("blk-explain", "✦ Explicar")
@@ -1473,7 +1520,7 @@ impl TerminalView {
             let badge_color = match c.kind {
                 coral_editor::complete::CandKind::Dir => ui.focus,
                 coral_editor::complete::CandKind::Branch
-                | coral_editor::complete::CandKind::Tag => ui.success,
+                | coral_editor::complete::CandKind::Tag => ui.success_bright,
                 coral_editor::complete::CandKind::Script
                 | coral_editor::complete::CandKind::Target => ui.warning,
                 coral_editor::complete::CandKind::Command => ui.accent,
@@ -1488,8 +1535,12 @@ impl TerminalView {
                     .h(px(row_h))
                     .px(px(8.0))
                     .rounded(px(r.icon))
-                    .when(on, |d| d.bg(rgb(ui.accent_bg)))
-                    .hover(|d| d.bg(rgb(ui.bg_surface)))
+                    .border_1()
+                    .border_color(rgba(ui.accent, 0.0))
+                    .when(on, |d| {
+                        d.bg(rgb(ui.accent_bg)).border_color(selection_line(&ui))
+                    })
+                    .when(!on, |d| d.hover(|d| d.bg(rgb(ui.bg_surface))))
                     .child(
                         div()
                             .flex()
@@ -1589,23 +1640,28 @@ impl TerminalView {
         let r = theme().radii;
         let l = *self.layout.borrow();
         let (_, cursor_y) = self.cell_pos(0, self.editor_anchor.1);
-        const VISIBLE: usize = 10;
         let row_h = 30.0;
-        let height = px(48.0 + row_h * VISIBLE as f32 + 30.0);
+        // Header, list padding, footer and border.
+        const CHROME: f32 = 48.0 + 8.0 + 30.0 + 2.0;
+        // Fewer rows in a short window, so the panel never leaves it.
+        let room = f32::from(l.bounds.size.height) - 16.0 - CHROME;
+        let visible = ((room / row_h) as usize).clamp(3, 10);
+        let height = px(CHROME + row_h * visible as f32);
         let space_above = cursor_y;
         let top = if space_above > height + px(8.0) {
             cursor_y - height - px(6.0)
         } else {
-            (cursor_y + l.cell_h + px(6.0)).min((l.bounds.size.height - height).max(px(8.0)))
+            (cursor_y + l.cell_h + px(6.0))
+                .min((l.bounds.size.height - height - px(8.0)).max(px(8.0)))
         };
         let list = p.list();
-        let first = p.selected.saturating_sub(VISIBLE - 1);
+        let first = p.selected.saturating_sub(visible - 1);
         let mono = self.config.font.family.clone();
         let mut rows = div()
             .flex()
             .flex_col()
             .p(px(4.0))
-            .h(px(row_h * VISIBLE as f32 + 8.0));
+            .h(px(row_h * visible as f32 + 8.0));
         if p.hits.is_empty() {
             rows = rows.child(
                 div()
@@ -1624,13 +1680,13 @@ impl TerminalView {
                     }),
             );
         }
-        for (pos, (i, matched)) in p.hits.iter().enumerate().skip(first).take(VISIBLE) {
+        for (pos, (i, matched)) in p.hits.iter().enumerate().skip(first).take(visible) {
             let Some(e) = list.get(*i) else { continue };
             let on = pos == p.selected;
             let first_line = e.command.lines().next().unwrap_or("");
             let more = e.command.contains('\n');
             let (icon, icon_color) = match e.exit {
-                Some(0) => ("✓", ui.success),
+                Some(0) => ("✓", ui.success_bright),
                 Some(_) => ("✕", ui.danger),
                 None => ("·", ui.text_muted),
             };
@@ -1659,8 +1715,12 @@ impl TerminalView {
                     .h(px(row_h))
                     .px(px(10.0))
                     .rounded(px(r.icon))
-                    .when(on, |d| d.bg(rgb(ui.accent_bg)))
-                    .hover(|d| d.bg(rgb(ui.bg_surface)))
+                    .border_1()
+                    .border_color(rgba(ui.accent, 0.0))
+                    .when(on, |d| {
+                        d.bg(rgb(ui.accent_bg)).border_color(selection_line(&ui))
+                    })
+                    .when(!on, |d| d.hover(|d| d.bg(rgb(ui.bg_surface))))
                     .child(
                         div()
                             .w(px(12.0))
@@ -1738,7 +1798,7 @@ impl TerminalView {
             .border_color(rgb(ui.track))
             .child(
                 div()
-                    .text_color(rgb(ui.accent))
+                    .text_color(rgb(ui.accent_fg))
                     .text_size(px(13.0))
                     .child("⌃R"),
             )
@@ -1859,11 +1919,11 @@ impl TerminalView {
     }
 
     fn find_next(&mut self, _: &act::FindNext, _window: &mut Window, cx: &mut Context<Self>) {
-        self.step_find(true, cx);
+        self.step_find(false, cx);
     }
 
     fn find_prev(&mut self, _: &act::FindPrevious, _window: &mut Window, cx: &mut Context<Self>) {
-        self.step_find(false, cx);
+        self.step_find(true, cx);
     }
 
     /// `older` walks up into history; the other direction walks down.
@@ -1949,7 +2009,7 @@ impl TerminalView {
     fn find_key(&mut self, key: &str, shift: bool, alt: bool, cx: &mut Context<Self>) -> bool {
         match key {
             "escape" => self.close_find(cx),
-            "enter" => self.step_find(!shift, cx),
+            "enter" => self.step_find(shift, cx),
             "up" => self.step_find(true, cx),
             "down" => self.step_find(false, cx),
             "backspace" => {
@@ -2034,6 +2094,8 @@ impl TerminalView {
         if before.title != after.title
             || before.subtitle != after.subtitle
             || before.branch != after.branch
+            || before.running != after.running
+            || before.last_exit != after.last_exit
             || after.running
         {
             cx.notify();
@@ -2048,9 +2110,11 @@ impl TerminalView {
             .or_else(|| self.process.as_ref().and_then(|p| p.cwd.clone()))
     }
 
-    /// Dims the grid when another pane of the tab has focus.
-    pub fn set_dim(&mut self, dim: bool) {
-        self.dim = dim;
+    /// In a split tab the focused pane gets an accent line under its header
+    /// and the others are drawn a little fainter.
+    pub fn set_split(&mut self, split: bool, focused: bool) {
+        self.dim = split && !focused;
+        self.lead = split && focused;
     }
 
     pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
@@ -2232,7 +2296,11 @@ impl TerminalView {
             .h(px(40.0))
             .px(px(16.0))
             .border_b_1()
-            .border_color(rgba(ui.border_subtle, 0.6))
+            .border_color(if self.lead {
+                selection_line(&ui)
+            } else {
+                rgba(ui.border_subtle, 0.6)
+            })
             .font_family(UI_FONT)
             .text_size(px(12.0))
             .text_color(rgb(ui.text_muted))
@@ -2247,7 +2315,11 @@ impl TerminalView {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(ui.text_body))
+                    .text_color(rgb(if self.dim {
+                        ui.text_muted
+                    } else {
+                        ui.text_body
+                    }))
                     .child(match &self.editor.remote {
                         Some((_, dir)) if info.remote => remote_tildify(dir),
                         _ => self.cwd_label(),
@@ -2528,7 +2600,7 @@ impl Render for TerminalView {
                     .min_h_0()
                     .relative()
                     .cursor_text()
-                    .when(self.dim, |d| d.opacity(0.62))
+                    .when(self.dim, |d| d.opacity(coral_theme::UNFOCUSED_OPACITY))
                     .bg(rgba(ui.bg_base, 0.0))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::on_other_mouse_down))
@@ -2708,6 +2780,16 @@ pub fn clock(unix: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Duration, blink_on, file_url_path, group_thousands, short_duration};
+
+    #[test]
+    fn a_shell_on_its_own_is_not_a_running_program() {
+        use super::bare_shell as b;
+        assert!(b("bash"));
+        assert!(b("/bin/zsh -l"));
+        assert!(!b("bash deploy.sh"));
+        assert!(!b("npm run dev"));
+        assert!(!b(""));
+    }
 
     #[test]
     fn remote_home_reads_as_tilde() {

@@ -14,7 +14,8 @@ use gpui::{
 };
 
 use crate::actions as act;
-use crate::paint::{rgb, rgba};
+use crate::confirm::{Answer, Confirm, Target};
+use crate::paint::{rgb, rgba, selection_line};
 use crate::pane_tree::{Axis, Direction, Node, PaneId};
 use crate::session_store::{SavedTab, SavedWindow};
 use crate::terminal_view::{Exited, TabInfo, TerminalView, group_thousands, short_duration};
@@ -44,6 +45,44 @@ struct Tab {
     zoomed: bool,
 }
 
+/// How a pane is doing, from least to most worth a look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum PaneState {
+    Idle,
+    Done,
+    Running,
+    Failed,
+}
+
+impl PaneState {
+    fn of(info: &TabInfo) -> Self {
+        match info.last_exit {
+            _ if info.running => Self::Running,
+            Some(0) => Self::Done,
+            Some(_) => Self::Failed,
+            None => Self::Idle,
+        }
+    }
+}
+
+/// «3 paneles · otro falló»: how many panes a tab has and what goes on in
+/// the ones without focus, which its name and detail don't show.
+fn panes_line(total: usize, others: &[PaneState]) -> String {
+    let count = |s| others.iter().filter(|o| **o == s).count();
+    let mut line = format!("{total} paneles");
+    match count(PaneState::Failed) {
+        0 => {}
+        1 => line.push_str(" · otro falló"),
+        n => line.push_str(&format!(" · {n} fallaron")),
+    }
+    match count(PaneState::Running) {
+        0 => {}
+        1 => line.push_str(" · otro corre"),
+        n => line.push_str(&format!(" · {n} corren")),
+    }
+    line
+}
+
 struct Pane {
     view: Entity<TerminalView>,
     _subscriptions: [Subscription; 2],
@@ -52,6 +91,13 @@ struct Pane {
 pub struct Workspace {
     config: Rc<Config>,
     config_error: Option<ConfigError>,
+    /// config.toml was broken when Coral started, so the defaults are in use.
+    on_defaults: bool,
+    /// Why the chosen theme could not be written to config.toml.
+    theme_unsaved: Option<String>,
+    /// The question before closing something with programs running.
+    confirm: Option<Entity<Confirm>>,
+    _confirm_sub: Option<Subscription>,
     tabs: Vec<Tab>,
     active: usize,
     panes: HashMap<PaneId, Pane>,
@@ -80,7 +126,11 @@ impl Workspace {
         let mut ws = Self {
             sidebar: config.window.sidebar,
             config,
+            on_defaults: config_error.is_some(),
             config_error,
+            theme_unsaved: None,
+            confirm: None,
+            _confirm_sub: None,
             tabs: Vec::new(),
             active: 0,
             panes: HashMap::new(),
@@ -101,6 +151,12 @@ impl Workspace {
                 ws.set_theme_missing(missing, cx);
             }
         }));
+        // The red button; ⌘W and ⌘Q ask through their actions.
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |ws, cx| ws.may_close(Target::Window, window, cx))
+                .unwrap_or(true)
+        });
         match restore.filter(|r| !r.tabs.is_empty()) {
             Some(saved) => {
                 ws.sidebar = saved.sidebar;
@@ -222,6 +278,13 @@ impl Workspace {
     }
 
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // A pane that ends behind the question must not take the keyboard.
+        if let Some(c) = &self.confirm {
+            let handle = c.read(cx).focus_handle(cx);
+            handle.focus(window, cx);
+            cx.notify();
+            return;
+        }
         if let Some(view) = self.focused_view() {
             let handle = view.read(cx).focus_handle(cx);
             handle.focus(window, cx);
@@ -233,6 +296,112 @@ impl Workspace {
         if index < self.tabs.len() {
             self.active = index;
             self.focus_active(window, cx);
+        }
+    }
+
+    /// The programs that closing `target` would stop.
+    fn programs_in(&self, target: &Target, cx: &mut Context<Self>) -> Vec<String> {
+        let ids: Vec<PaneId> = match target {
+            Target::Pane(id) => vec![*id],
+            Target::Tab(ids) => ids.clone(),
+            Target::Window | Target::Quit => {
+                self.tabs.iter().flat_map(|t| t.tree.panes()).collect()
+            }
+        };
+        ids.iter()
+            .filter_map(|id| self.view(*id).cloned())
+            .filter_map(|v| v.update(cx, |t, _| t.running_program()))
+            .collect()
+    }
+
+    /// Every program running in this window.
+    pub fn running_programs(&self, cx: &mut Context<Self>) -> Vec<String> {
+        self.programs_in(&Target::Window, cx)
+    }
+
+    /// True when `target` can close right away; otherwise asks first.
+    fn may_close(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let running = self.programs_in(&target, cx);
+        if running.is_empty() {
+            return true;
+        }
+        self.ask_close(target, running, window, cx);
+        false
+    }
+
+    /// Asks before stopping `running`; Enter closes, Esc goes back.
+    pub fn ask_close(
+        &mut self,
+        target: Target,
+        running: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette = None;
+        self._palette_sub = None;
+        self.about = None;
+        self._about_sub = None;
+        if self.theme_picker.take().is_some() {
+            self._theme_picker_sub = None;
+            crate::themes::sync(cx);
+        }
+        let confirm = cx.new(|cx| Confirm::new(target, running, window, cx));
+        self._confirm_sub =
+            Some(
+                cx.subscribe_in(&confirm, window, |ws, _, answer: &Answer, window, cx| {
+                    ws.confirm = None;
+                    ws._confirm_sub = None;
+                    match answer {
+                        Answer::Cancel => ws.focus_active(window, cx),
+                        Answer::Close(target) => ws.close(target, window, cx),
+                    }
+                }),
+            );
+        self.confirm = Some(confirm);
+        cx.notify();
+    }
+
+    fn close(&mut self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            Target::Pane(id) => self.close_pane(*id, window, cx),
+            Target::Tab(ids) => {
+                let at = self
+                    .tabs
+                    .iter()
+                    .position(|t| ids.iter().any(|id| t.tree.contains(*id)));
+                if let Some(t) = at {
+                    self.close_tab_at(t, window, cx);
+                }
+            }
+            Target::Window => window.remove_window(),
+            Target::Quit => cx.quit(),
+        }
+        // Whatever was asked about may have ended by itself meanwhile.
+        if !self.tabs.is_empty() {
+            self.focus_active(window, cx);
+        }
+    }
+
+    /// ⌘W: the focused pane, or the whole tab when it is the only one.
+    fn request_close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if tab.tree.panes().len() == 1 {
+            self.request_close_tab(self.active, window, cx);
+            return;
+        }
+        let target = Target::Pane(tab.focused);
+        if self.may_close(target.clone(), window, cx) {
+            self.close(&target, window, cx);
+        }
+    }
+
+    fn request_close_tab(&mut self, t: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(t) else { return };
+        let target = Target::Tab(tab.tree.panes());
+        if self.may_close(target.clone(), window, cx) {
+            self.close(&target, window, cx);
         }
     }
 
@@ -343,14 +512,20 @@ impl Workspace {
 
     /// A scripted keyboard step in the focused pane (see `demo_step`).
     pub fn demo_step(&self, step: &str, cx: &mut Context<Self>) {
+        if let Some(c) = &self.confirm {
+            if let Some(key) = step.strip_prefix("key:") {
+                c.update(cx, |c, cx| c.key(key, cx));
+            }
+            return;
+        }
         // `type:` while the palette is open goes to its search field.
         if let (Some(p), Some(text)) = (&self.palette, step.strip_prefix("type:")) {
-            p.update(cx, |p, cx| p.demo_type(text, cx));
+            p.update(cx, |p, cx| p.insert(text, cx));
             return;
         }
         if let Some(p) = &self.theme_picker {
             if let Some(text) = step.strip_prefix("type:") {
-                p.update(cx, |p, cx| p.demo_type(text, cx));
+                p.update(cx, |p, cx| p.insert(text, cx));
                 return;
             }
             if let Some(key) = step.strip_prefix("key:") {
@@ -358,8 +533,8 @@ impl Workspace {
                 return;
             }
         }
-        if let (Some(p), Some("enter")) = (&self.palette, step.strip_prefix("key:")) {
-            p.update(cx, |p, cx| p.demo_enter(cx));
+        if let (Some(p), Some(key)) = (&self.palette, step.strip_prefix("key:")) {
+            p.update(cx, |p, cx| p.demo_key(key, cx));
             return;
         }
         if let Some(v) = self.focused_view() {
@@ -395,6 +570,7 @@ impl Workspace {
                 }
                 self.config = config;
                 self.config_error = None;
+                self.on_defaults = false;
             }
             Err(e) => self.config_error = Some(e),
         }
@@ -433,7 +609,7 @@ impl Workspace {
     // ---- about ----------------------------------------------------------
 
     fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.about.is_some() {
+        if self.about.is_some() || self.confirm.is_some() {
             return;
         }
         let about = cx.new(|cx| crate::about::About::new(window, cx));
@@ -454,6 +630,9 @@ impl Workspace {
     // ---- theme picker ---------------------------------------------------
 
     fn toggle_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm.is_some() {
+            return;
+        }
         if self.theme_picker.take().is_some() {
             self._theme_picker_sub = None;
             crate::themes::sync(cx);
@@ -474,12 +653,8 @@ impl Workspace {
                         return;
                     }
                     PickerEvent::Choose(name) => {
-                        if let Err(e) = crate::themes::save(name, cx) {
-                            ws.config_error = Some(ConfigError {
-                                path: coral_config::default_path(),
-                                message: format!("no pude guardar el tema: {e}"),
-                            });
-                        }
+                        ws.theme_unsaved =
+                            crate::themes::save(name, cx).err().map(|e| e.to_string());
                         ws.theme_missing = None;
                     }
                     PickerEvent::Cancel => {
@@ -499,6 +674,9 @@ impl Workspace {
     // ---- palette --------------------------------------------------------
 
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm.is_some() {
+            return;
+        }
         if self.palette.take().is_some() {
             self._palette_sub = None;
             self.focus_active(window, cx);
@@ -591,6 +769,19 @@ impl Workspace {
             let info = self.tab_info(tab, cx);
             let selected = i == self.active;
             let panes = tab.tree.panes().len();
+            let others: Vec<PaneState> = tab
+                .tree
+                .panes()
+                .into_iter()
+                .filter(|id| *id != tab.focused)
+                .filter_map(|id| self.view(id))
+                .map(|v| PaneState::of(&v.read(cx).tab_info()))
+                .collect();
+            let other_failed = others.contains(&PaneState::Failed);
+            let state = others
+                .iter()
+                .copied()
+                .fold(PaneState::of(&info), PaneState::max);
             let detail: SharedString = if info.running {
                 match info.running_for.filter(|d| *d >= Duration::from_secs(10)) {
                     Some(d) => format!("{} · {}", info.process, human_duration(d)).into(),
@@ -617,7 +808,11 @@ impl Workspace {
                 div()
                     .id(("tab", i))
                     .role(gpui::Role::Tab)
-                    .aria_label(SharedString::from(format!("{}, {detail}", info.title)))
+                    .aria_label(SharedString::from(if panes > 1 {
+                        format!("{}, {detail}, {}", info.title, panes_line(panes, &others))
+                    } else {
+                        format!("{}, {detail}", info.title)
+                    }))
                     .aria_selected(selected)
                     .group(group.clone())
                     .flex()
@@ -627,7 +822,7 @@ impl Workspace {
                     .rounded(px(r.control))
                     .border_1()
                     .border_color(if selected {
-                        rgba(ui.accent, 0.45)
+                        selection_line(&ui)
                     } else {
                         rgba(ui.border_subtle, 0.0)
                     })
@@ -640,16 +835,16 @@ impl Workspace {
                             .mt(px(5.0))
                             .size(px(8.0))
                             .rounded_full()
-                            .when(info.running, |d| {
+                            .when(state == PaneState::Running, |d| {
                                 d.bg(rgb(ui.accent))
                                     .border_2()
                                     .border_color(rgba(ui.accent, 0.18))
                             })
-                            .when(!info.running, |d| {
-                                d.bg(rgb(match info.last_exit {
-                                    Some(0) => ui.success,
-                                    Some(_) => ui.danger,
-                                    None => ui.track_strong,
+                            .when(state != PaneState::Running, |d| {
+                                d.bg(rgb(match state {
+                                    PaneState::Failed => ui.danger,
+                                    PaneState::Done => ui.success,
+                                    _ => ui.track_strong,
                                 }))
                             }),
                     )
@@ -685,8 +880,13 @@ impl Workspace {
                                     div()
                                         .text_size(px(11.0))
                                         .line_height(px(15.0))
-                                        .text_color(rgb(ui.text_muted))
-                                        .child(format!("{panes} paneles")),
+                                        .truncate()
+                                        .text_color(rgb(if other_failed {
+                                            ui.danger
+                                        } else {
+                                            ui.text_muted
+                                        }))
+                                        .child(panes_line(panes, &others)),
                                 )
                             }),
                     )
@@ -721,7 +921,7 @@ impl Workspace {
                                     .child("✕")
                                     .on_click(cx.listener(move |ws, _, window, cx| {
                                         cx.stop_propagation();
-                                        ws.close_tab_at(i, window, cx);
+                                        ws.request_close_tab(i, window, cx);
                                     })),
                             ),
                     ),
@@ -855,9 +1055,9 @@ impl Workspace {
                         .flex()
                         .gap(px(6.0))
                         .child(kbd("↩"))
-                        .child("anterior")
-                        .child(kbd("⇧↩"))
                         .child("siguiente")
+                        .child(kbd("⇧↩"))
+                        .child("anterior")
                         .child(kbd("esc"))
                         .child("cerrar"),
                 )
@@ -893,65 +1093,97 @@ impl Workspace {
     }
 
     fn theme_banner(&self, name: &str) -> impl IntoElement {
-        let ui = theme().ui;
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(16.0))
-            .py(px(8.0))
-            .bg(rgba(ui.warning, 0.08))
-            .border_b_1()
-            .border_color(rgba(ui.warning, 0.3))
-            .font_family(UI_FONT)
-            .text_size(px(12.0))
-            .text_color(rgb(ui.text_body))
-            .child(
-                div()
-                    .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(ui.warning))
-                    .child(format!("No encuentro el tema «{name}»")),
-            )
-            .child(div().min_w_0().truncate().child(format!(
-                "Uso {} mientras tanto. Elige otro con ⌘⌥T.",
-                theme().name
-            )))
+        banner(
+            theme().ui.warning,
+            format!("No encuentro el tema «{name}»"),
+            format!("Uso {} mientras tanto. Elige otro con ⌘⌥T.", theme().name),
+        )
     }
 
-    fn config_banner(&self, e: &ConfigError) -> impl IntoElement {
-        let ui = theme().ui;
-        let first_line = e.message.lines().next().unwrap_or_default().to_owned();
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(16.0))
-            .py(px(8.0))
-            .bg(rgba(ui.danger, 0.08))
-            .border_b_1()
-            .border_color(rgba(ui.danger, 0.3))
-            .font_family(UI_FONT)
-            .text_size(px(12.0))
-            .text_color(rgb(ui.text_body))
-            .child(
-                div()
-                    .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(ui.danger))
-                    .child("config.toml tiene un error"),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(format!("{first_line}. Sigo con la configuración anterior.")),
-            )
+    fn config_banner(&self, e: &ConfigError, cx: &mut Context<Self>) -> impl IntoElement {
+        let using = if self.on_defaults {
+            "Uso la configuración por defecto."
+        } else {
+            "Sigo con la configuración anterior."
+        };
+        banner(
+            theme().ui.danger,
+            "config.toml tiene un error".into(),
+            format!("{}. {using}", capitalized(&e.message)),
+        )
+        .child(
+            banner_button("config-open", "Abrir config.toml")
+                .on_click(cx.listener(|ws, _, window, cx| ws.open_config(window, cx))),
+        )
     }
+
+    fn unsaved_banner(&self, why: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        banner(
+            theme().ui.warning,
+            "No pude guardar el tema".into(),
+            format!(
+                "Lo verás solo hasta que cierres Coral. No se puede escribir config.toml ({why})."
+            ),
+        )
+        .child(
+            banner_button("unsaved-close", "Entendido").on_click(cx.listener(|ws, _, _, cx| {
+                ws.theme_unsaved = None;
+                cx.notify();
+            })),
+        )
+    }
+}
+
+fn capitalized(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
+}
+
+/// A notice across the top of the window.
+fn banner(color: coral_theme::Rgb, title: String, text: String) -> gpui::Div {
+    let ui = theme().ui;
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(16.0))
+        .py(px(8.0))
+        .bg(rgba(color, 0.08))
+        .border_b_1()
+        .border_color(rgba(color, 0.3))
+        .font_family(UI_FONT)
+        .text_size(px(12.0))
+        .text_color(rgb(ui.text_body))
+        .child(
+            div()
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(color))
+                .child(title),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(text))
+}
+
+fn banner_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+    let ui = theme().ui;
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .flex_none()
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded(px(theme().radii.icon))
+        .border_1()
+        .border_color(rgb(ui.track_strong))
+        .cursor_pointer()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(ui.text_primary))
+        .hover(|s| s.bg(rgb(ui.bg_raised)))
+        .child(label)
 }
 
 /// `75 s` → `1 min`, `2 h 5 min`.
@@ -986,7 +1218,11 @@ pub fn kbd(label: &'static str) -> impl IntoElement {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = theme().ui;
-        if self.palette.is_none() && self.theme_picker.is_none() && self.about.is_none() {
+        if self.palette.is_none()
+            && self.theme_picker.is_none()
+            && self.about.is_none()
+            && self.confirm.is_none()
+        {
             self.sync_focus(window, cx);
         }
         let Some(tab) = self.tabs.get(self.active) else {
@@ -997,8 +1233,8 @@ impl Render for Workspace {
         let multi = tab.tree.panes().len() > 1;
         for id in tab.tree.panes() {
             if let Some(v) = self.view(id) {
-                let dim = multi && id != tab.focused;
-                v.update(cx, |t, _| t.set_dim(dim));
+                let focused = id == tab.focused;
+                v.update(cx, |t, _| t.set_split(multi, focused));
             }
         }
 
@@ -1031,12 +1267,10 @@ impl Render for Workspace {
                 ws.focus_active(window, cx);
             }))
             .on_action(cx.listener(|ws, _: &act::ClosePane, window, cx| {
-                if let Some(id) = ws.tabs.get(ws.active).map(|t| t.focused) {
-                    ws.close_pane(id, window, cx);
-                }
+                ws.request_close_pane(window, cx);
             }))
             .on_action(cx.listener(|ws, _: &act::CloseTab, window, cx| {
-                ws.close_tab_at(ws.active, window, cx)
+                ws.request_close_tab(ws.active, window, cx)
             }))
             .on_action(cx.listener(|ws, _: &act::NextTab, window, cx| {
                 let n = ws.tabs.len();
@@ -1118,7 +1352,10 @@ impl Render for Workspace {
                     // Room for the traffic lights when the sidebar is hidden.
                     .when(!self.sidebar, |d| d.pt(px(28.0)))
                     .when_some(self.config_error.as_ref(), |d, e| {
-                        d.child(self.config_banner(e))
+                        d.child(self.config_banner(e, cx))
+                    })
+                    .when_some(self.theme_unsaved.as_ref(), |d, why| {
+                        d.child(self.unsaved_banner(why, cx))
                     })
                     .when_some(self.theme_missing.as_ref(), |d, name| {
                         d.child(self.theme_banner(name))
@@ -1129,14 +1366,28 @@ impl Render for Workspace {
             .when_some(self.palette.clone(), |d, p| d.child(p))
             .when_some(self.theme_picker.clone(), |d, p| d.child(p))
             .when_some(self.about.clone(), |d, a| d.child(a))
+            .when_some(self.confirm.clone(), |d, c| d.child(c))
             .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::human_duration;
+    use super::PaneState::{Done, Failed, Idle, Running};
+    use super::{human_duration, panes_line};
     use std::time::Duration;
+
+    #[test]
+    fn a_tab_tells_what_its_other_panes_do() {
+        assert_eq!(panes_line(2, &[Done]), "2 paneles");
+        assert_eq!(panes_line(2, &[Failed]), "2 paneles · otro falló");
+        assert_eq!(
+            panes_line(4, &[Failed, Running, Failed]),
+            "4 paneles · 2 fallaron · otro corre"
+        );
+        // The dot shows the state most worth a look.
+        assert!(Failed > Running && Running > Done && Done > Idle);
+    }
 
     #[test]
     fn durations_read_naturally() {

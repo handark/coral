@@ -272,6 +272,36 @@ impl Default for ThemeConfig {
     }
 }
 
+/// A TOML error in one Spanish line: where it is, what it says and why.
+fn describe(text: &str, e: &toml::de::Error) -> String {
+    let raw = e.message();
+    let quoted = |after: &str| {
+        let rest = &raw[raw.find(after)? + after.len()..];
+        rest.split('`').next().map(str::to_owned)
+    };
+    let why = if let Some(key) = quoted("unknown field `") {
+        format!("la opción «{key}» no existe")
+    } else if let Some(value) = quoted("unknown variant `") {
+        format!("«{value}» no es un valor válido")
+    } else if raw.contains("invalid type") || raw.contains("invalid value") {
+        "el valor no es del tipo esperado".to_owned()
+    } else if raw.contains("duplicate key") {
+        "la opción está repetida".to_owned()
+    } else {
+        "no se entiende lo que hay escrito".to_owned()
+    };
+    let Some(span) = e.span() else { return why };
+    let start = span.start.min(text.len());
+    let number = text.as_bytes()[..start]
+        .iter()
+        .filter(|b| **b == b'\n')
+        .count();
+    match text.lines().nth(number).map(str::trim) {
+        Some(line) if !line.is_empty() => format!("línea {}, `{line}`: {why}", number + 1),
+        _ => format!("línea {}: {why}", number + 1),
+    }
+}
+
 /// A config file that could not be used, with a message for the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError {
@@ -288,7 +318,7 @@ impl std::fmt::Display for ConfigError {
 impl Config {
     /// Parses TOML and clamps values to safe ranges.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut c: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut c: Config = toml::from_str(text).map_err(|e| describe(text, &e))?;
         c.font.size = c.font.size.clamp(6.0, 72.0);
         c.font.line_height = c.font.line_height.clamp(0.8, 3.0);
         c.window.opacity = c.window.opacity.clamp(0.3, 1.0);
@@ -328,7 +358,7 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(ConfigError {
                 path: path.to_owned(),
-                message: e.to_string(),
+                message: format!("no se puede leer el archivo ({e})"),
             }),
         }
     }
@@ -434,7 +464,19 @@ mod tests {
                 .unwrap_err()
                 .contains("sise")
         );
-        assert!(Config::parse("[font]\nsize = \"grande\"").is_err());
+        assert_eq!(
+            Config::parse("[font]\nsize = \"grande\"").unwrap_err(),
+            "línea 2, `size = \"grande\"`: el valor no es del tipo esperado"
+        );
+        assert_eq!(
+            Config::parse("[font]\n\nsise = 12").unwrap_err(),
+            "línea 3, `sise = 12`: la opción «sise» no existe"
+        );
+        assert!(
+            Config::parse("[font\nsize = 12")
+                .unwrap_err()
+                .starts_with("línea 1")
+        );
         assert!(Config::parse("[cursor]\nshape = \"triangle\"").is_err());
     }
 

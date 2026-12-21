@@ -9,7 +9,7 @@ use gpui::{
 
 use coral_theme::{Entry, Source, Theme};
 
-use crate::paint::{rgb, rgba};
+use crate::paint::{rgb, rgba, selection_line};
 
 /// Rows shown at once.
 const VISIBLE: usize = 11;
@@ -94,11 +94,7 @@ impl ThemePicker {
     fn keep_visible(&mut self) {
         let last = self.matches.len().saturating_sub(1);
         self.selected = self.selected.min(last);
-        if self.selected < self.top {
-            self.top = self.selected;
-        } else if self.selected >= self.top + VISIBLE {
-            self.top = self.selected + 1 - VISIBLE;
-        }
+        self.top = crate::palette::scroll_to(self.selected, self.top, VISIBLE);
     }
 
     fn preview(&mut self, cx: &mut Context<Self>) {
@@ -131,12 +127,18 @@ impl ThemePicker {
         self.preview(cx);
     }
 
-    /// Scripted demos: type into the search field.
-    pub fn demo_type(&mut self, text: &str, cx: &mut Context<Self>) {
+    /// Adds text to the search field.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
         self.query.push_str(text);
         self.refilter();
         self.preview(cx);
         cx.notify();
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+            self.insert(crate::palette::search_text(&text), cx);
+        }
     }
 
     /// Scripted demos: a key press.
@@ -160,6 +162,7 @@ impl ThemePicker {
             "up" => self.step(-1, cx),
             "pagedown" => self.step(VISIBLE as isize, cx),
             "pageup" => self.step(-(VISIBLE as isize), cx),
+            "v" if ks.modifiers.platform => self.paste(cx),
             "backspace" => {
                 if ks.modifiers.alt || ks.modifiers.platform {
                     self.query.clear();
@@ -289,7 +292,11 @@ impl Render for ThemePicker {
                     .h(px(34.0))
                     .mx(px(4.0))
                     .rounded(px(r.control))
-                    .when(on, |d| d.bg(rgb(ui.accent_bg)))
+                    .border_1()
+                    .border_color(rgba(ui.accent, 0.0))
+                    .when(on, |d| {
+                        d.bg(rgb(ui.accent_bg)).border_color(selection_line(&ui))
+                    })
                     .when(!on, |d| d.hover(|s| s.bg(rgba(ui.bg_surface, 0.8))))
                     .child(swatch(t))
                     .child(
@@ -358,6 +365,7 @@ impl Render for ThemePicker {
                     .aria_label("Temas")
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
+                    .on_action(cx.listener(|p, _: &crate::actions::Paste, _, cx| p.paste(cx)))
                     .on_scroll(cx.listener(Self::on_wheel))
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .on_mouse_down(

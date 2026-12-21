@@ -506,6 +506,11 @@ pub fn block_color(b: &BlockInfo, theme: &Theme) -> Rgb {
     }
 }
 
+/// The color of the outline around a selected tab, row or command.
+pub fn selection_line(ui: &coral_theme::UiColors) -> gpui::Rgba {
+    rgb(coral_theme::derive::selection_line(ui))
+}
+
 /// The status bar left of each command, a wash on failed output, a line
 /// between commands and an outline on the selected one.
 fn paint_blocks(
@@ -550,7 +555,9 @@ fn paint_blocks(
         if !first && start >= top {
             paint_separator(layout, y_of(start), width, theme, window);
         }
+        // The selected block gets its own look below; its bar stays red.
         if b.failed()
+            && !selected
             && let Some(o) = b.output_row
         {
             let os = o.max(top);
@@ -586,9 +593,9 @@ fn paint_blocks(
                 point(layout.origin.x - px(4.0), y0),
                 size(width + px(8.0), y1 - y0),
             );
-            window.paint_quad(fill(b, rgba(ui.accent, 0.06)).corner_radii(px(4.0)));
+            window.paint_quad(fill(b, rgba(ui.text_primary, 0.06)).corner_radii(px(4.0)));
             window.paint_quad(
-                gpui::outline(b, rgba(ui.accent, 0.55), gpui::BorderStyle::Solid)
+                gpui::outline(b, selection_line(&ui), gpui::BorderStyle::Solid)
                     .corner_radii(px(4.0)),
             );
         }
@@ -643,10 +650,11 @@ fn paint_editor(
         if c.italic {
             f.style = FontStyle::Italic;
         }
-        let mut color = hsla(c.color);
-        if c.ghost {
-            color.a = 0.7;
-        }
+        let color = hsla(if c.ghost {
+            coral_theme::derive::ghost_text(&ui, theme.terminal.background)
+        } else {
+            c.color
+        });
         let run = TextRun {
             len: c.text.len(),
             font: f,

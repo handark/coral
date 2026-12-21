@@ -60,7 +60,10 @@ pub(super) enum Panel {
         local: bool,
     },
     /// No API key yet.
-    Setup,
+    /// How to save the API key; `in_editor` when its command was put there.
+    Setup {
+        in_editor: bool,
+    },
     Error {
         title: String,
         message: String,
@@ -368,30 +371,35 @@ impl TerminalView {
         let ctx = self.ai_context();
         let settings = self.ai_settings();
         self.start_ai(
+            Ask::Question,
             question.clone(),
             format!("Preguntando a {}…", settings.provider.label()),
             cx,
             move || {
                 coral_ai::command_for(&settings, &ctx, &question).map(|a| {
                     let footer = receipt_line(&a.receipt);
-                    let body = if a.command.is_empty() {
-                        a.explanation.clone()
-                    } else {
-                        format!(
-                            "{} Revisa el comando y pulsa ↩ para ejecutarlo.",
-                            a.explanation
-                        )
-                    };
-                    (body, a.command, footer)
+                    (a.explanation, a.command, footer)
                 })
             },
         );
     }
 
+    /// Puts a command the assistant wrote in the editor, unless the user is
+    /// in the middle of typing something or a program is running.
+    fn offer_command(&mut self, command: &str) -> bool {
+        let free = self.editor.buf.is_empty() && self.editing();
+        if free {
+            self.editor.buf.set_text(command);
+        }
+        free
+    }
+
     /// Runs an AI request in the background with a «thinking» panel; the
-    /// command it returns lands in the editor.
+    /// command it returns lands in the editor if that is empty. `run` gives
+    /// the explanation, the command and the footer.
     fn start_ai(
         &mut self,
+        ask: Ask,
         title: String,
         detail: String,
         cx: &mut Context<Self>,
@@ -414,7 +422,11 @@ impl TerminalView {
             cx.notify();
             return;
         }
-        self.editor.reset();
+        // The question leaves the editor (⌘Z brings it back); a command
+        // being typed while «Explicar» works stays where it is.
+        if ask == Ask::Question {
+            self.editor.set_aside();
+        }
         self.assist.card = None;
         self.assist.panel = Some(Panel::Thinking {
             title: title.clone(),
@@ -426,14 +438,10 @@ impl TerminalView {
             let _ = this.update(cx, |v, cx| {
                 v.assist.ai_task = None;
                 v.assist.panel = Some(match result {
-                    Ok((body, command, footer)) => {
+                    Ok((explanation, command, footer)) => {
                         let command = (!command.is_empty()).then_some(command);
-                        if let Some(c) = &command
-                            && v.editor.buf.is_empty()
-                            && v.editing()
-                        {
-                            v.editor.buf.set_text(c);
-                        }
+                        let placed = command.as_deref().map(|c| v.offer_command(c));
+                        let body = answer_body(&explanation, ask, placed);
                         Panel::Answer {
                             title,
                             body,
@@ -443,10 +451,8 @@ impl TerminalView {
                         }
                     }
                     Err(AiError::NoKey(p)) => {
-                        if v.editor.buf.is_empty() && v.editing() {
-                            v.editor.buf.set_text(&coral_ai::keychain_setup_command(p));
-                        }
-                        Panel::Setup
+                        let in_editor = v.offer_command(&coral_ai::keychain_setup_command(p));
+                        Panel::Setup { in_editor }
                     }
                     Err(e) => Panel::Error {
                         title,
@@ -472,21 +478,14 @@ impl TerminalView {
         self.selected_block = None;
         self.hovered_block = None;
         self.start_ai(
+            Ask::Explain,
             title,
             format!("{} está leyendo la salida…", reader(settings.provider)),
             cx,
             move || {
                 coral_ai::explain(&settings, &ctx, &failure).map(|e| {
                     let footer = receipt_line(&e.receipt);
-                    let body = if e.fixed_command.is_empty() {
-                        e.explanation
-                    } else {
-                        format!(
-                            "{} El arreglo ya está en el editor: revísalo y pulsa ↩.",
-                            e.explanation
-                        )
-                    };
-                    (body, e.fixed_command, footer)
+                    (e.explanation, e.fixed_command, footer)
                 })
             },
         );
@@ -524,14 +523,15 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         let provider = self.ai_settings().provider;
-        if self.editing() && provider.keychain_account().is_some() {
+        let in_editor = self.editing() && provider.keychain_account().is_some();
+        if in_editor {
             self.editor
                 .buf
                 .set_text(&coral_ai::keychain_setup_command(provider));
             self.editor.menu = None;
             self.editor_touched();
         }
-        self.assist.panel = Some(Panel::Setup);
+        self.assist.panel = Some(Panel::Setup { in_editor });
         cx.notify();
     }
 
@@ -603,10 +603,8 @@ impl TerminalView {
                     }
                     Err(AiError::NoKey(p)) => {
                         v.assist.card = None;
-                        v.assist.panel = Some(Panel::Setup);
-                        if v.editor.buf.is_empty() && v.editing() {
-                            v.editor.buf.set_text(&coral_ai::keychain_setup_command(p));
-                        }
+                        let in_editor = v.offer_command(&coral_ai::keychain_setup_command(p));
+                        v.assist.panel = Some(Panel::Setup { in_editor });
                     }
                     Err(e) => card.error = Some(e.to_string()),
                 }
@@ -704,7 +702,11 @@ impl TerminalView {
                             .flex_none()
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if ran { ui.success } else { ui.text_muted }))
+                            .text_color(rgb(if ran {
+                                ui.success_bright
+                            } else {
+                                ui.text_muted
+                            }))
                             .child(if ran {
                                 "✓".to_owned()
                             } else {
@@ -876,9 +878,12 @@ impl TerminalView {
                 command.clone(),
                 format!("{footer} · esc cerrar"),
             ),
-            Panel::Setup => {
-                let (title, body, footer) = setup_text(self.ai_settings().provider);
-                ("✦", ui.warning, title, body, None, footer)
+            Panel::Setup { in_editor } => {
+                let p = self.ai_settings().provider;
+                let (title, body, footer) = setup_text(p, *in_editor);
+                let command = (!in_editor && p.keychain_account().is_some())
+                    .then(|| coral_ai::keychain_setup_command(p));
+                ("✦", ui.warning, title, body, command, footer)
             }
             Panel::Error { title, message } => (
                 "!",
@@ -890,6 +895,10 @@ impl TerminalView {
             ),
         };
         let copy = command.clone();
+        // «Usar» when the command is not what the editor already has.
+        let take = command
+            .clone()
+            .filter(|c| self.editing() && self.editor.buf.text() != c);
         let panel_box = div()
             .absolute()
             .left(px(16.0))
@@ -967,17 +976,36 @@ impl TerminalView {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .h(px(30.0))
+                    // Grows when a long footer wraps.
+                    .min_h(px(30.0))
                     .px(px(14.0))
+                    .py(px(5.0))
                     .border_t_1()
                     .border_color(rgb(ui.track))
                     .text_size(px(11.0))
                     .text_color(rgb(ui.text_muted))
-                    .child(div().flex_1().min_w_0().overflow_hidden().child(footer))
+                    .child(div().flex_1().min_w_0().child(footer))
+                    .when_some(take, |d, c| {
+                        d.child(
+                            div()
+                                .id("assist-use")
+                                .flex_none()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(r.icon))
+                                .text_color(rgb(ui.accent_fg))
+                                .hover(|s| s.bg(rgb(ui.bg_raised)))
+                                .child("Usar")
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.use_step(c.clone(), cx);
+                                })),
+                        )
+                    })
                     .when_some(copy, |d, c| {
                         d.child(
                             div()
                                 .id("assist-copy")
+                                .flex_none()
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(r.icon))
@@ -1084,7 +1112,30 @@ fn ask_label(p: coral_ai::Provider) -> &'static str {
 }
 
 /// Title, body and footer of the «connect your AI» panel.
-fn setup_text(p: coral_ai::Provider) -> (String, String, String) {
+/// What an AI request was for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    /// `# …` at the prompt.
+    Question,
+    /// «Explicar» on a failed command.
+    Explain,
+}
+
+/// The explanation, plus where the command went: `placed` is whether it is
+/// in the editor, `None` when there is no command.
+fn answer_body(explanation: &str, ask: Ask, placed: Option<bool>) -> String {
+    let next = match (placed, ask) {
+        (None, _) => return explanation.to_owned(),
+        (Some(true), Ask::Question) => "Revisa el comando y pulsa ↩ para ejecutarlo.",
+        (Some(true), Ask::Explain) => "El arreglo ya está en el editor: revísalo y pulsa ↩.",
+        (Some(false), _) => {
+            "No he tocado lo que tienes en el editor: pulsa «Usar» cuando quieras este comando."
+        }
+    };
+    format!("{explanation} {next}")
+}
+
+fn setup_text(p: coral_ai::Provider, in_editor: bool) -> (String, String, String) {
     use coral_ai::Provider::*;
     match p {
         Ollama => (
@@ -1097,11 +1148,16 @@ fn setup_text(p: coral_ai::Provider) -> (String, String, String) {
         ),
         _ => {
             let env = p.env_vars().first().copied().unwrap_or("");
+            let step = if in_editor {
+                "El comando ya está en el editor: pulsa ↩"
+            } else {
+                "Ejecuta este comando"
+            };
             (
                 format!("Conecta {}", p.label()),
                 format!(
-                    "Para usar la IA guarda tu API key en el llavero de macOS. El comando ya está \
-                     en el editor: pulsa ↩ y pega la clave cuando la pida (no se mostrará). \
+                    "Para usar la IA guarda tu API key en el llavero de macOS. {step} y \
+                     pega la clave cuando la pida (no se mostrará). \
                      Después vuelve a intentarlo. También sirve la variable {env}."
                 ),
                 format!("La clave se crea en {} · esc cerrar", p.key_url()),
@@ -1133,7 +1189,7 @@ fn model_name(id: &str) -> String {
     }
 }
 
-fn one_line(s: &str, max: usize) -> String {
+pub(super) fn one_line(s: &str, max: usize) -> String {
     let first = s.lines().next().unwrap_or("");
     if first.chars().count() > max {
         format!("{}…", first.chars().take(max - 1).collect::<String>())
@@ -1152,6 +1208,15 @@ mod tests {
         assert_eq!(model_name("claude-sonnet-5-5"), "Claude Sonnet 5.5");
         assert_eq!(model_name("claude-opus-4-8"), "Claude Opus 4.8");
         assert_eq!(model_name("gpt-6-luna"), "gpt-6-luna");
+    }
+
+    #[test]
+    fn answers_say_where_the_command_went() {
+        assert_eq!(answer_body("Es así.", Ask::Explain, None), "Es así.");
+        let placed = answer_body("Falta un permiso.", Ask::Explain, Some(true));
+        assert!(placed.ends_with("El arreglo ya está en el editor: revísalo y pulsa ↩."));
+        let kept = answer_body("Falta un permiso.", Ask::Explain, Some(false));
+        assert!(kept.contains("No he tocado") && kept.contains("«Usar»"));
     }
 
     #[test]

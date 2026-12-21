@@ -1,12 +1,12 @@
 //! ⌘⇧P command palette: every action, searchable, with its shortcut.
 
 use gpui::{
-    Action, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, SharedString,
-    Window, div, prelude::*, px,
+    Action, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, ScrollEvent,
+    SharedString, Window, div, prelude::*, px,
 };
 
 use crate::actions as act;
-use crate::paint::{rgb, rgba};
+use crate::paint::{rgb, rgba, selection_line};
 
 fn theme() -> &'static coral_theme::Theme {
     coral_theme::current()
@@ -158,10 +158,36 @@ pub fn score(name: &str, query: &str) -> Option<i32> {
     Some(score)
 }
 
+/// Rows the palette shows at once; the rest scroll.
+const VISIBLE: usize = 12;
+const ROW: f32 = 35.0;
+
+/// The first row to show so that `selected` is among the `visible` ones.
+pub fn scroll_to(selected: usize, top: usize, visible: usize) -> usize {
+    if selected < top {
+        selected
+    } else if selected >= top + visible {
+        selected + 1 - visible
+    } else {
+        top
+    }
+}
+
+/// What pasting `clip` adds to a one-line search field.
+pub fn search_text(clip: &str) -> &str {
+    clip.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default()
+}
+
 pub struct Palette {
     focus: FocusHandle,
     query: String,
     selected: usize,
+    /// First row on screen.
+    top: usize,
+    scroll_px: f32,
     commands: Vec<Command>,
 }
 
@@ -181,6 +207,8 @@ impl Palette {
             focus,
             query: String::new(),
             selected: 0,
+            top: 0,
+            scroll_px: 0.0,
             commands: commands().into_iter().chain(ssh_commands()).collect(),
         }
     }
@@ -198,18 +226,53 @@ impl Palette {
         m.into_iter().map(|(i, _)| i).collect()
     }
 
-    /// Scripted demos: type into the search field.
-    pub fn demo_type(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.query.push_str(text);
-        self.selected = 0;
+    /// Scripted demos: a key press.
+    pub fn demo_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        match key {
+            "down" => self.step(1),
+            "up" => self.step(-1),
+            "escape" => cx.emit(PaletteEvent::Dismiss),
+            "enter" => {
+                if let Some(&i) = self.matches().get(self.selected) {
+                    self.run(i, cx);
+                }
+            }
+            _ => {}
+        }
         cx.notify();
     }
 
-    /// Scripted demos: run the highlighted command.
-    pub fn demo_enter(&mut self, cx: &mut Context<Self>) {
-        if let Some(&i) = self.matches().get(self.selected) {
-            self.run(i, cx);
+    /// Adds text to the search field.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.query.push_str(text);
+        self.selected = 0;
+        self.top = 0;
+        cx.notify();
+    }
+
+    fn step(&mut self, by: isize) {
+        let last = self.matches().len().saturating_sub(1);
+        self.selected = self.selected.saturating_add_signed(by).min(last);
+        self.top = scroll_to(self.selected, self.top, VISIBLE);
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+            self.insert(search_text(&text), cx);
         }
+    }
+
+    fn on_wheel(&mut self, ev: &ScrollEvent, _w: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_px += f32::from(ev.delta.pixel_delta(px(ROW)).y);
+        let rows = (self.scroll_px / ROW).trunc() as isize;
+        cx.stop_propagation();
+        if rows == 0 {
+            return;
+        }
+        self.scroll_px -= rows as f32 * ROW;
+        let max = self.matches().len().saturating_sub(VISIBLE);
+        self.top = self.top.saturating_add_signed(-rows).min(max);
+        cx.notify();
     }
 
     fn run(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -227,8 +290,11 @@ impl Palette {
                     self.run(i, cx);
                 }
             }
-            "down" => self.selected = (self.selected + 1).min(matches.len().saturating_sub(1)),
-            "up" => self.selected = self.selected.saturating_sub(1),
+            "down" => self.step(1),
+            "up" => self.step(-1),
+            "pagedown" => self.step(VISIBLE as isize),
+            "pageup" => self.step(-(VISIBLE as isize)),
+            "v" if ks.modifiers.platform => self.paste(cx),
             "backspace" => {
                 if ks.modifiers.alt || ks.modifiers.platform {
                     self.query.clear();
@@ -236,6 +302,7 @@ impl Palette {
                     self.query.pop();
                 }
                 self.selected = 0;
+                self.top = 0;
             }
             _ => {
                 let typed = ks
@@ -244,10 +311,7 @@ impl Palette {
                     .filter(|_| !ks.modifiers.control && !ks.modifiers.platform)
                     .filter(|c| c.chars().all(|ch| !ch.is_control()));
                 match typed {
-                    Some(text) => {
-                        self.query.push_str(text);
-                        self.selected = 0;
-                    }
+                    Some(text) => self.insert(text, cx),
                     None => return,
                 }
             }
@@ -263,6 +327,12 @@ impl Render for Palette {
         let r = theme().radii;
         let matches = self.matches();
         self.selected = self.selected.min(matches.len().saturating_sub(1));
+        // Scrolling may leave the selection off screen; only keep in range.
+        self.top = self.top.min(matches.len().saturating_sub(VISIBLE));
+        let count: SharedString = match matches.len() {
+            1 => "1 acción".into(),
+            n => format!("{n} acciones").into(),
+        };
         let query: SharedString = if self.query.is_empty() {
             "Escribe una acción…".into()
         } else {
@@ -270,7 +340,7 @@ impl Render for Palette {
         };
 
         let mut list = div().flex().flex_col().py(px(4.0));
-        for (row, &i) in matches.iter().enumerate().take(12) {
+        for (row, &i) in matches.iter().enumerate().skip(self.top).take(VISIBLE) {
             let c = &self.commands[i];
             let on = row == self.selected;
             list = list.child(
@@ -285,16 +355,20 @@ impl Render for Palette {
                     .justify_between()
                     .gap(px(12.0))
                     .px(px(12.0))
-                    .py(px(7.0))
+                    .h(px(ROW))
                     .mx(px(4.0))
                     .rounded(px(r.control))
+                    .border_1()
+                    .border_color(rgba(ui.accent, 0.0))
                     .text_size(px(13.0))
                     .text_color(if on {
                         rgb(ui.text_primary)
                     } else {
                         rgb(ui.text_body)
                     })
-                    .when(on, |d| d.bg(rgb(ui.accent_bg)))
+                    .when(on, |d| {
+                        d.bg(rgb(ui.accent_bg)).border_color(selection_line(&ui))
+                    })
                     .when(!on, |d| d.hover(|s| s.bg(rgba(ui.bg_surface, 0.8))))
                     .child(c.name.clone())
                     .when(!c.keys.is_empty(), |d| {
@@ -332,6 +406,8 @@ impl Render for Palette {
                     .aria_label("Paleta de comandos")
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
+                    .on_action(cx.listener(|p, _: &act::Paste, _, cx| p.paste(cx)))
+                    .on_scroll(cx.listener(Self::on_wheel))
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .w(px(520.0))
                     .max_h(px(480.0))
@@ -363,7 +439,15 @@ impl Render for Palette {
                                     })
                                     .child(query),
                             )
-                            .child(div().w(px(1.5)).h(px(18.0)).bg(rgb(ui.accent))),
+                            .child(div().w(px(1.5)).h(px(18.0)).bg(rgb(ui.accent)))
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(ui.text_muted))
+                                    .child(count),
+                            ),
                     )
                     .when(matches.is_empty(), |d| {
                         d.child(
@@ -383,6 +467,22 @@ impl Render for Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_stays_on_screen() {
+        // Down past the last row shown, then back up past the first one.
+        assert_eq!(scroll_to(11, 0, 12), 0);
+        assert_eq!(scroll_to(12, 0, 12), 1);
+        assert_eq!(scroll_to(42, 1, 12), 31);
+        assert_eq!(scroll_to(35, 31, 12), 31);
+        assert_eq!(scroll_to(5, 31, 12), 5);
+    }
+
+    #[test]
+    fn pasting_takes_the_first_line_with_text() {
+        assert_eq!(search_text("\n  git status \nls"), "git status");
+        assert_eq!(search_text(""), "");
+    }
 
     #[test]
     fn ignores_accents_and_case() {

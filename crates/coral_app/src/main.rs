@@ -2,6 +2,7 @@
 
 mod about;
 mod actions;
+mod confirm;
 mod git;
 mod history;
 mod history_panel;
@@ -123,6 +124,32 @@ pub(crate) fn workspaces(cx: &App) -> Vec<WindowHandle<Workspace>> {
         .collect()
 }
 
+/// ⌘Q: asks once, in the front window, when any program is still running.
+fn request_quit(cx: &mut App) {
+    let windows = workspaces(cx);
+    let running: Vec<String> = windows
+        .iter()
+        .filter_map(|w| w.update(cx, |ws, _, cx| ws.running_programs(cx)).ok())
+        .flatten()
+        .collect();
+    let front = cx
+        .active_window()
+        .and_then(|w| w.downcast::<Workspace>())
+        .or_else(|| windows.first().copied());
+    let Some(front) = front.filter(|_| !running.is_empty()) else {
+        cx.quit();
+        return;
+    };
+    let in_front = cx.active_window().is_some() || std::env::var_os("CORAL_BACKGROUND").is_some();
+    let _ = front.update(cx, |ws, window, cx| {
+        if !in_front {
+            // Every window is minimized: the question must be seen.
+            window.activate_window();
+        }
+        ws.ask_close(confirm::Target::Quit, running, window, cx);
+    });
+}
+
 fn save_session(cx: &mut App) {
     let windows: Vec<SavedWindow> = workspaces(cx)
         .into_iter()
@@ -167,7 +194,8 @@ fn main() {
         )]);
         act::bind_keys(cx);
         cx.set_menus(act::menus());
-        cx.on_action(|_: &act::Quit, cx| cx.quit());
+        // Deferred: the window the key came from is busy until then.
+        cx.on_action(|_: &act::Quit, cx| cx.defer(request_quit));
         cx.on_action(|_: &act::Hide, cx| cx.hide());
         cx.on_action(|_: &act::HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &act::ShowAll, cx| cx.unhide_other_apps());
@@ -288,6 +316,7 @@ fn main() {
                         };
                         if name.starts_with("type:")
                             || name.starts_with("key:")
+                            || name.starts_with("paste:")
                             || name.starts_with("click:")
                         {
                             let _ = w.update(cx, |ws, window, cx| {

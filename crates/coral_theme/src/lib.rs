@@ -333,6 +333,9 @@ pub const CORAL_LIGHT: Theme = Theme {
     motion: MOTION,
 };
 
+/// How strongly a split pane without focus is drawn.
+pub const UNFOCUSED_OPACITY: f32 = 0.9;
+
 /// Every built-in theme.
 pub const BUILT_IN: &[Theme] = &[CORAL_DARK, CORAL_LIGHT];
 
@@ -399,7 +402,15 @@ mod tests {
             ] {
                 assert_contrast(name, fg, ui.bg_base, AA_TEXT);
                 assert_contrast(name, fg, ui.bg_surface, AA_TEXT);
+                // `accent` on raised only paints marks; text uses accent_fg.
+                if name != "accent" {
+                    assert_contrast(name, fg, ui.bg_raised, AA_TEXT);
+                    assert_contrast(name, fg, ui.accent_bg, AA_TEXT);
+                }
             }
+            assert_contrast("accent_fg", ui.accent_fg, ui.bg_raised, AA_TEXT);
+            let bg = theme.terminal.background;
+            assert_contrast("ghost text", derive::ghost_text(&ui, bg), bg, AA_TEXT);
             assert_contrast(
                 "accent_fg on accent_bg",
                 ui.accent_fg,
@@ -416,6 +427,23 @@ mod tests {
             let ui = theme.ui;
             assert_contrast("focus ring", ui.focus, ui.bg_base, AA_NON_TEXT);
             assert_contrast("accent border", ui.accent, ui.bg_surface, AA_NON_TEXT);
+            let line = derive::selection_line(&ui);
+            for bg in [ui.bg_base, ui.bg_surface, ui.bg_raised, ui.accent_bg] {
+                assert_contrast("selection line", line, bg, AA_NON_TEXT);
+            }
+        }
+    }
+
+    #[test]
+    fn unfocused_panes_stay_readable() {
+        for theme in BUILT_IN {
+            let t = theme.terminal;
+            for i in (1..8).chain(9..16) {
+                let dimmed = derive::mix(t.background, t.ansi[i], UNFOCUSED_OPACITY);
+                assert_contrast(&format!("dimmed ansi[{i}]"), dimmed, t.background, 4.0);
+            }
+            let fg = derive::mix(t.background, t.foreground, UNFOCUSED_OPACITY);
+            assert_contrast("dimmed foreground", fg, t.background, 7.0);
         }
     }
 

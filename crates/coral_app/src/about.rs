@@ -72,7 +72,7 @@ impl Render for About {
                 .role(gpui::Role::Link)
                 .aria_label(label)
                 .cursor_pointer()
-                .text_color(rgb(ui.accent))
+                .text_color(rgb(ui.accent_fg))
                 .hover(|s| s.underline())
                 .child(label)
                 .on_click(move |_, _, cx| cx.open_url(&url))

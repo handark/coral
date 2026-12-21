@@ -123,6 +123,13 @@ impl PromptEditor {
         self.hist = None;
     }
 
+    /// Empties the editor without running anything; undo brings it back.
+    pub fn set_aside(&mut self) {
+        self.buf.set_text("");
+        self.menu = None;
+        self.hist = None;
+    }
+
     fn ctx(&self) -> complete::Context<'_> {
         complete::Context {
             cwd: &self.cwd,
@@ -712,6 +719,16 @@ mod tests {
 
     fn editor() -> PromptEditor {
         PromptEditor::new(std::env::temp_dir())
+    }
+
+    #[test]
+    fn a_question_set_aside_comes_back_with_undo() {
+        let mut e = editor();
+        e.insert("# lista los puertos");
+        e.set_aside();
+        assert!(e.buf.is_empty());
+        e.buf.undo();
+        assert_eq!(e.buf.text(), "# lista los puertos");
     }
 
     fn past(c: &str) -> Past {
