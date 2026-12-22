@@ -34,6 +34,7 @@ use crate::paint::{self, Layout, Overlays, rgb, rgba, selection_line};
 use crate::prompt::{EditorPaint, Effect, Problem, PromptEditor};
 
 mod assist;
+mod welcome;
 
 /// Half a blink: on for this long, then off for as long.
 const BLINK: Duration = Duration::from_millis(530);
@@ -68,6 +69,17 @@ fn theme() -> &'static Theme {
     coral_theme::current()
 }
 const UI_FONT: &str = ".SystemUIFont";
+
+/// Labels of the keys that pick a row of a card. ⌥ would clash with @ and #
+/// on Spanish keyboards.
+const NUMBER_KEYS: [&str; 9] = ["⌃1", "⌃2", "⌃3", "⌃4", "⌃5", "⌃6", "⌃7", "⌃8", "⌃9"];
+
+/// ⌃1 → 0, ⌃2 → 1…
+fn ctrl_number(key: &str, mods: KeyMods) -> Option<usize> {
+    let alone = mods.ctrl && !mods.cmd && !mods.alt && !mods.shift;
+    let n: usize = key.parse().ok().filter(|_| alone)?;
+    n.checked_sub(1).filter(|n| *n < NUMBER_KEYS.len())
+}
 /// Shell names that mean "nothing running".
 const SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "-zsh", "login"];
 
@@ -186,6 +198,9 @@ pub struct TerminalView {
     _commands_task: Option<gpui::Task<()>>,
     /// Command to run as soon as the shell shows its first prompt.
     run_at_prompt: Option<String>,
+    /// Folders offered in a new tab.
+    welcome: Vec<welcome::Folder>,
+    _welcome_task: Option<gpui::Task<()>>,
     /// Last key press: the cursor stays solid while typing.
     typed_at: std::time::Instant,
     _blink: Option<gpui::Task<()>>,
@@ -309,6 +324,8 @@ impl TerminalView {
             _pause: None,
             _commands_task: None,
             run_at_prompt: None,
+            welcome: Vec::new(),
+            _welcome_task: None,
             typed_at: std::time::Instant::now(),
             _blink: blink,
             _frames: frames,
@@ -1066,7 +1083,7 @@ impl TerminalView {
             }
             return true;
         }
-        if self.assist_key(key, mods, cx) {
+        if self.assist_key(key, mods, cx) || self.welcome_key(key, mods, cx) {
             return true;
         }
         let recent = crate::history::recent();
@@ -1519,6 +1536,8 @@ impl TerminalView {
         let button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
+                .role(gpui::Role::Button)
+                .aria_label(label.trim_start_matches("✦ "))
                 .px(px(6.0))
                 .py(px(2.0))
                 .rounded(px(r.icon))
@@ -1529,8 +1548,12 @@ impl TerminalView {
         let (b1, b2, b3, b4) = (b.clone(), b.clone(), b.clone(), b.clone());
         let failed = b.failed() && self.editing();
         let at_prompt = self.at_prompt();
+        let spoken = format!("«{}», {status}", b.command.lines().next().unwrap_or(""));
         Some(
             div()
+                .id("block-bar")
+                .role(gpui::Role::Toolbar)
+                .aria_label(SharedString::from(spoken))
                 .absolute()
                 .top(top)
                 .right(right)
@@ -1680,6 +1703,16 @@ impl TerminalView {
             list = list.child(
                 div()
                     .id(("cmp", i))
+                    .role(gpui::Role::ListBoxOption)
+                    .aria_label(SharedString::from(if c.detail.is_empty() {
+                        c.label.clone()
+                    } else {
+                        format!("{}, {}", c.label, c.detail)
+                    }))
+                    .aria_selected(on)
+                    .aria_position_in_set(i + 1)
+                    .aria_size_of_set(items.len())
+                    .when(on, |d| d.aria_active_descendant())
                     .flex()
                     .items_center()
                     .gap(px(8.0))
@@ -1766,6 +1799,9 @@ impl TerminalView {
             .child("⇥ siguiente · ↩ elegir · esc cerrar");
         Some(
             div()
+                .id("completions")
+                .role(gpui::Role::ListBox)
+                .aria_label("Sugerencias")
                 .absolute()
                 .top(top)
                 .left(left)
@@ -1816,6 +1852,7 @@ impl TerminalView {
         if p.hits.is_empty() {
             rows = rows.child(
                 div()
+                    .id("hist-empty")
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1857,9 +1894,23 @@ impl TerminalView {
             if !when.is_empty() {
                 meta.push(when);
             }
+            let mut spoken = first_line.to_owned();
+            if e.exit.is_some_and(|c| c != 0) {
+                spoken.push_str(", falló");
+            }
+            for m in &meta {
+                spoken.push_str(", ");
+                spoken.push_str(m);
+            }
             rows = rows.child(
                 div()
                     .id(("hist", pos))
+                    .role(gpui::Role::ListBoxOption)
+                    .aria_label(SharedString::from(spoken))
+                    .aria_selected(on)
+                    .aria_position_in_set(pos + 1)
+                    .aria_size_of_set(p.hits.len())
+                    .when(on, |d| d.aria_active_descendant())
                     .flex()
                     .items_center()
                     .gap(px(10.0))
@@ -1921,6 +1972,9 @@ impl TerminalView {
         let tab = |id: &'static str, label: &'static str, on: bool| {
             div()
                 .id(id)
+                .role(gpui::Role::Tab)
+                .aria_label(label)
+                .aria_selected(on)
                 .px(px(10.0))
                 .py(px(3.0))
                 .rounded(px(r.toggle))
@@ -1955,6 +2009,11 @@ impl TerminalView {
             )
             .child(
                 div()
+                    .id("hist-query")
+                    .role(gpui::Role::SearchInput)
+                    .aria_label("Buscar en el historial")
+                    .aria_value(p.query.clone())
+                    .when(p.hits.is_empty(), |d| d.aria_active_descendant())
                     .flex()
                     .flex_1()
                     .items_center()
@@ -2017,6 +2076,9 @@ impl TerminalView {
             .child("↩ editar · ⌘↩ ejecutar · ⇥ cambiar ámbito · esc cerrar");
         Some(
             div()
+                .id("history")
+                .role(gpui::Role::ListBox)
+                .aria_label("Historial")
                 .absolute()
                 .top(top)
                 .left(px(16.0))
@@ -2058,6 +2120,10 @@ impl TerminalView {
             self.run_search(cx);
         } else if let Some(f) = self.find.as_mut() {
             f.replace_on_type = !f.query.is_empty();
+            // ⌘F again: from one command's output to everything.
+            if f.scope.take().is_some() {
+                self.run_search(cx);
+            }
         }
         cx.notify();
     }
@@ -2163,6 +2229,7 @@ impl TerminalView {
             "enter" => self.step_find(shift, cx),
             "up" => self.step_find(true, cx),
             "down" => self.step_find(false, cx),
+            "c" if alt => self.toggle_case(cx),
             "backspace" => {
                 if let Some(f) = self.find.as_mut() {
                     if alt || std::mem::take(&mut f.replace_on_type) {
@@ -2281,9 +2348,13 @@ impl TerminalView {
             (false, Some(i)) => format!("{} de {}", i + 1, total).into(),
             (false, None) => "Sin resultados".into(),
         };
-        let button = |id: &'static str, label: &'static str, on: bool| {
+        let button = |id: &'static str, label: &'static str, name: &'static str, on: bool| {
             div()
                 .id(id)
+                .role(gpui::Role::Button)
+                // The name without its key: «Siguiente (↓)».
+                .aria_label(name.split(" (").next().unwrap_or(name))
+                .tooltip(crate::workspace::tip(name))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -2341,12 +2412,17 @@ impl TerminalView {
                 .child(
                     div()
                         .id("find-widen")
+                        .role(gpui::Role::Button)
+                        .aria_label("Buscar en todo")
+                        .flex()
+                        .gap(px(6.0))
                         .px(px(6.0))
                         .py(px(1.0))
                         .rounded(px(r.icon))
                         .text_color(rgb(ui.accent_fg))
                         .hover(|s| s.bg(rgb(ui.bg_surface)))
                         .child("Buscar en todo")
+                        .child(crate::workspace::kbd("⌘F"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(f) = this.find.as_mut() {
                                 f.scope = None;
@@ -2355,7 +2431,11 @@ impl TerminalView {
                         })),
                 )
         });
+        let spoken_count = count.to_string();
         div()
+            .id("find-bar")
+            .role(gpui::Role::Search)
+            .aria_label("Buscar en la salida")
             .absolute()
             .top(px(10.0))
             .right(px(16.0))
@@ -2378,6 +2458,11 @@ impl TerminalView {
                     .gap(px(8.0))
                     .child(
                         div()
+                            .id("find-query")
+                            .role(gpui::Role::SearchInput)
+                            .aria_label("Texto que buscas")
+                            .aria_value(f.query.clone())
+                            .aria_active_descendant()
                             .flex_1()
                             .min_w_0()
                             .flex()
@@ -2402,30 +2487,69 @@ impl TerminalView {
                             }),
                     )
                     .child(
-                        div()
+                        crate::a11y::announce(div().id("find-count"), spoken_count, false)
                             .flex_none()
                             .text_size(px(12.0))
                             .text_color(rgb(ui.text_muted))
                             .child(count),
                     )
                     .child(
-                        button("find-case", "Aa", f.case_sensitive)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_case(cx))),
+                        button(
+                            "find-case",
+                            "Aa",
+                            "Distinguir mayúsculas (⌥C)",
+                            f.case_sensitive,
+                        )
+                        .aria_toggled(if f.case_sensitive {
+                            gpui::Toggled::True
+                        } else {
+                            gpui::Toggled::False
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_case(cx))),
                     )
                     .child(
-                        button("find-up", "↑", false)
+                        button("find-up", "↑", "Anterior (↑)", false)
                             .on_click(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
                     )
                     .child(
-                        button("find-down", "↓", false)
+                        button("find-down", "↓", "Siguiente (↓)", false)
                             .on_click(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
                     )
                     .child(
-                        button("find-close", "✕", false)
+                        button("find-close", "✕", "Cerrar la búsqueda (esc)", false)
                             .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),
                     ),
             )
             .children(scope)
+    }
+
+    /// The command being written, as a text input where it is drawn. Coral
+    /// paints it, so the screen's text does not have it.
+    fn command_line_a11y(&self) -> Option<gpui::Stateful<gpui::Div>> {
+        let paint = self.editor_paint.as_ref()?;
+        let l = *self.layout.borrow();
+        let rows = paint.rows.iter().map(|r| r.0);
+        let first = rows.clone().min().unwrap_or(self.editor_anchor.1);
+        let last = rows.max().unwrap_or(first).max(first);
+        let (x, y) = self.cell_pos(0, first);
+        let buf = &self.editor.buf;
+        let at = buf.cursor();
+        let from = buf
+            .selection()
+            .map_or(at, |r| if r.start == at { r.end } else { r.start });
+        // Menus and searches take the keys while they are open.
+        let writing =
+            self.find.is_none() && self.history_panel.is_none() && self.editor.menu.is_none();
+        Some(
+            crate::a11y::editable(div().id("command-line"), buf.text().to_owned(), from, at)
+                .aria_label("Comando")
+                .when(writing, |d| d.aria_active_descendant())
+                .absolute()
+                .left(x)
+                .top(y)
+                .right(px(0.0))
+                .h(l.cell_h * f32::from(last - first + 1)),
+        )
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2439,6 +2563,13 @@ impl TerminalView {
                     .saturating_sub(s.viewport_top + u32::from(s.rows))
             })
             .filter(|n| *n > 0);
+        // How the last command went, for who cannot see its color.
+        let result = match (&info.last_command, info.last_exit) {
+            _ if info.running => String::new(),
+            (Some(c), Some(0)) => format!("{c}: terminó bien"),
+            (Some(c), Some(n)) => format!("{c}: falló con código {n}"),
+            _ => String::new(),
+        };
         div()
             .flex()
             .flex_none()
@@ -2456,6 +2587,9 @@ impl TerminalView {
             .text_size(px(12.0))
             .text_color(rgb(ui.text_muted))
             .overflow_hidden()
+            .when(!result.is_empty(), |d| {
+                d.child(crate::a11y::announce(div().id("last-result"), result, false).size(px(0.0)))
+            })
             .when(info.remote, |d| {
                 d.child(chip(info.title.clone(), theme().terminal.ansi[6]))
             })
@@ -2502,6 +2636,9 @@ impl TerminalView {
                 d.child(
                     div()
                         .id("back-to-bottom")
+                        .role(gpui::Role::Button)
+                        .aria_label("Ir al final")
+                        .aria_keyshortcuts("Command+Down")
                         .flex()
                         .flex_none()
                         .items_center()
@@ -2574,6 +2711,8 @@ impl Render for TerminalView {
         self.editor_paint = None;
         if self.editing()
             && let Some(snap) = self.snapshot.clone()
+            // Scrolled up past the prompt: nothing to draw over the output.
+            && (snap.cursor.is_some() || snap.at_bottom())
         {
             if let Some(c) = snap.cursor {
                 self.editor_anchor = c;
@@ -2763,6 +2902,8 @@ impl Render for TerminalView {
                     .on_scroll(cx.listener(Self::on_scroll))
                     .child(grid)
                     .children(card)
+                    .children(self.command_line_a11y())
+                    .children(self.welcome_view(cx))
                     .children(self.next_hint_view())
                     .children(self.project_card_view(cx))
                     .children(self.assist_panel_view(cx))

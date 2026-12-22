@@ -84,6 +84,9 @@ pub(super) struct Job {
 /// Height the note about a red underline takes next to the prompt.
 pub(super) const PROBLEM_ROOM: f32 = 30.0;
 
+/// Other commands of the project shown under its steps.
+const EXTRAS: usize = 5;
+
 /// Folder history says you know: no card for it.
 const FAMILIAR_RUNS: usize = 3;
 
@@ -347,21 +350,10 @@ impl TerminalView {
             }
             return false;
         }
+        if self.editor.buf.is_empty() && self.answer_key(key, mods, cx) {
+            return true;
+        }
         if key == "enter" && plain && self.editor.menu.is_none() {
-            // With nothing typed, ↩ says yes to what the panel offers.
-            if self.editor.buf.is_empty() {
-                match self.assist.panel {
-                    Some(Panel::Preview { .. }) => {
-                        self.send_previewed(false, cx);
-                        return true;
-                    }
-                    Some(Panel::Setup) => {
-                        self.connect_ai(cx);
-                        return true;
-                    }
-                    _ => {}
-                }
-            }
             let text = self.editor.buf.text().trim().to_owned();
             if text.starts_with('#') && text.len() > 1 && !text.contains('\n') {
                 self.ask(text, cx);
@@ -369,6 +361,60 @@ impl TerminalView {
             }
         }
         false
+    }
+
+    /// Keys for the buttons of the open panel or card, while nothing is
+    /// typed: everything the mouse can do.
+    fn answer_key(&mut self, key: &str, mods: KeyMods, cx: &mut Context<Self>) -> bool {
+        let plain = !mods.cmd && !mods.ctrl && !mods.alt;
+        let number = ctrl_number(key, mods);
+        match &self.assist.panel {
+            Some(Panel::Preview { scroll, .. }) => {
+                match key {
+                    "enter" if plain => self.send_previewed(mods.shift, cx),
+                    "up" | "down" if plain && !mods.shift => {
+                        let step = px(if key == "up" { 51.0 } else { -51.0 });
+                        let mut at = scroll.offset();
+                        at.y = (at.y + step).min(px(0.0)).max(-scroll.max_offset().y);
+                        scroll.set_offset(at);
+                        cx.notify();
+                    }
+                    _ => return false,
+                }
+                true
+            }
+            Some(Panel::Setup) if key == "enter" && plain && !mods.shift => {
+                self.connect_ai(cx);
+                true
+            }
+            Some(Panel::Answer {
+                command: Some(c), ..
+            }) if number == Some(0) => {
+                self.use_step(c.clone(), cx);
+                true
+            }
+            Some(_) => false,
+            None => {
+                let Some(card) = &self.assist.card else {
+                    return false;
+                };
+                let Some(n) = number.filter(|_| card.dir == self.editor.cwd) else {
+                    return false;
+                };
+                if card.unknown {
+                    if n == 0 && !card.loading {
+                        self.ask_project(cx);
+                    }
+                    return n == 0;
+                }
+                let steps = card.steps.iter().chain(card.extras.iter().take(EXTRAS));
+                let Some(cmd) = steps.map(|s| s.command.clone()).nth(n) else {
+                    return false;
+                };
+                self.use_step(cmd, cx);
+                true
+            }
+        }
     }
 
     /// `# ve al repo de enviared` jumps with history; anything else goes to
@@ -737,7 +783,7 @@ impl TerminalView {
 
     /// Top or bottom anchor for a box over the prompt: above it when there
     /// is room, else below.
-    fn over_prompt(&self, d: gpui::Div, room: f32) -> gpui::Div {
+    fn over_prompt<E: Styled>(&self, d: E, room: f32) -> E {
         let l = *self.layout.borrow();
         let (_, y) = self.cell_pos(0, self.editor_anchor.1);
         // Leaves room for the note about a red underline on the same side.
@@ -763,7 +809,10 @@ impl TerminalView {
             || self.editor.menu.is_some()
     }
 
-    pub(super) fn project_card_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn project_card_view(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
         let card = self.assist.card.as_ref()?;
         if self.assist_hidden() || self.assist.panel.is_some() || card.dir != self.editor.cwd {
             return None;
@@ -801,6 +850,14 @@ impl TerminalView {
             body = body.child(
                 div()
                     .id(("proj-step", i))
+                    .role(gpui::Role::Button)
+                    .aria_label(SharedString::from(format!(
+                        "{}, {}{}",
+                        s.command,
+                        s.note,
+                        if ran { ", hecho" } else { "" }
+                    )))
+                    .aria_keyshortcuts(format!("Control+{}", i + 1))
                     .flex()
                     .items_center()
                     .gap(px(10.0))
@@ -859,11 +916,14 @@ impl TerminalView {
                     .text_color(rgb(ui.text_muted))
                     .child("También:"),
             );
-            for (i, s) in card.extras.iter().enumerate().take(5) {
+            for (i, s) in card.extras.iter().enumerate().take(EXTRAS) {
                 let cmd = s.command.clone();
                 extras = extras.child(
                     div()
                         .id(("proj-extra", i))
+                        .role(gpui::Role::Button)
+                        .aria_label(SharedString::from(s.command.clone()))
+                        .aria_keyshortcuts(format!("Control+{}", card.steps.len() + i + 1))
                         .px(px(8.0))
                         .py(px(2.0))
                         .rounded(px(r.icon))
@@ -898,9 +958,15 @@ impl TerminalView {
         let why = match (&card.receipt, card.unknown) {
             (Some(rc), _) => receipt_line(rc),
             (None, true) => {
-                "Enviaría los nombres de archivo y el inicio del README, sin secretos".into()
+                "⌃1 para preguntar. Enviaría los nombres de archivo y el inicio del README, sin secretos".into()
             }
-            (None, false) => "Pulsa un paso para llevarlo al editor · esc cerrar".into(),
+            (None, false) => format!(
+                "Pulsa un paso, o {}, para llevarlo al editor · esc cerrar",
+                match card.steps.len() + card.extras.len().min(EXTRAS) {
+                    0 | 1 => "⌃1".to_owned(),
+                    n => format!("⌃1 a ⌃{}", n.min(9)),
+                }
+            ),
         };
         actions = actions.child(div().flex_1()).child(
             div()
@@ -909,12 +975,15 @@ impl TerminalView {
                 .child(why),
         );
         let error = card.error.clone().map(|e| {
-            div()
+            crate::a11y::announce(div().id("proj-error"), e.clone(), true)
                 .text_size(px(12.5))
                 .text_color(rgb(ui.danger))
                 .child(e)
         });
         let card_box = div()
+            .id("proj-card")
+            .role(gpui::Role::Group)
+            .aria_label(SharedString::from(format!("{}. {intro}", card.title)))
             .absolute()
             .left(px(16.0))
             .w(px(620.0))
@@ -967,7 +1036,10 @@ impl TerminalView {
         Some(self.over_prompt(card_box, 260.0))
     }
 
-    pub(super) fn assist_panel_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn assist_panel_view(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
         let panel = self.assist.panel.as_ref()?;
         if !self.editing() || self.find.is_some() || self.history_panel.is_some() {
             return None;
@@ -1102,10 +1174,15 @@ impl TerminalView {
                                 .on_click(cx.listener(|v, _, _, cx| v.send_previewed(false, cx))),
                             )
                             .child(
-                                button_plain("assist-always", "Enviar y no volver a preguntar")
-                                    .on_click(
-                                        cx.listener(|v, _, _, cx| v.send_previewed(true, cx)),
-                                    ),
+                                button_plain(
+                                    "assist-always",
+                                    if enter {
+                                        "Enviar y no volver a preguntar  ⇧↩"
+                                    } else {
+                                        "Enviar y no volver a preguntar"
+                                    },
+                                )
+                                .on_click(cx.listener(|v, _, _, cx| v.send_previewed(true, cx))),
                             )
                             .child(button_plain("assist-cancel", "Cancelar").on_click(
                                 cx.listener(|v, _, _, cx| {
@@ -1126,7 +1203,19 @@ impl TerminalView {
         let take = command
             .clone()
             .filter(|c| self.editing() && self.editor.buf.text() != c);
-        let panel_box = div()
+        let urgent = matches!(panel, Panel::Error { .. } | Panel::Setup);
+        let mut spoken = format!(
+            "{title}{} {body}",
+            if title.ends_with(['?', '…', '.']) {
+                ""
+            } else {
+                "."
+            }
+        );
+        if let Some(c) = &command {
+            spoken.push_str(&format!(" Comando: {c}"));
+        }
+        let panel_box = crate::a11y::announce(div().id("assist-panel"), spoken, urgent)
             .absolute()
             .left(px(16.0))
             .w(px(640.0))
@@ -1224,13 +1313,15 @@ impl TerminalView {
                         d.child(
                             div()
                                 .id("assist-use")
+                                .role(gpui::Role::Button)
+                                .aria_label("Usar el comando")
                                 .flex_none()
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(r.icon))
                                 .text_color(rgb(ui.accent_fg))
                                 .hover(|s| s.bg(rgb(ui.bg_raised)))
-                                .child("Usar")
+                                .child(if enter { "Usar ⌃1" } else { "Usar" })
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     v.use_step(c.clone(), cx);
                                 })),
@@ -1240,6 +1331,8 @@ impl TerminalView {
                         d.child(
                             div()
                                 .id("assist-copy")
+                                .role(gpui::Role::Button)
+                                .aria_label("Copiar el comando")
                                 .flex_none()
                                 .px(px(6.0))
                                 .py(px(2.0))
@@ -1429,7 +1522,7 @@ fn button_plain(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::D
     div()
         .id(id)
         .role(gpui::Role::Button)
-        .aria_label(label)
+        .aria_label(label.trim_end_matches(['⇧', '↩', ' ']))
         .px(px(10.0))
         .py(px(5.0))
         .rounded(px(theme().radii.control))

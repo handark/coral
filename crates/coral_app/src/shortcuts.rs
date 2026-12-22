@@ -19,6 +19,7 @@ const LEFT: &[Group] = &[
             ("Buscar en el historial", "⌃R"),
             ("Otra línea", "⇧↩"),
             ("Preguntar a la IA", "# pregunta"),
+            ("Elegir en una tarjeta", "⌃1 … ⌃9"),
         ],
     ),
     (

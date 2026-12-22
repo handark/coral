@@ -70,6 +70,12 @@ enum Resizing {
 /// A small label by the pointer.
 struct Tip(SharedString);
 
+/// For `.tooltip(tip("…"))`.
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
 impl Render for Tip {
     fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let ui = theme().ui;
@@ -236,7 +242,10 @@ impl Workspace {
                 }
                 ws.active = saved.active.min(ws.tabs.len() - 1);
             }
-            None => ws.add_tab(cwd, window, cx),
+            None => {
+                ws.add_tab(cwd, window, cx);
+                ws.welcome(cx);
+            }
         }
         ws.focus_active(window, cx);
         ws
@@ -321,6 +330,14 @@ impl Workspace {
             },
         );
         self.active = at;
+    }
+
+    /// The tab just added, if no command is on its way, offers folders.
+    fn welcome(&self, cx: &mut Context<Self>) {
+        let id = self.tabs.get(self.active).map(|t| t.focused);
+        if let Some(p) = id.and_then(|id| self.panes.get(&id)) {
+            p.view.update(cx, |v, cx| v.show_welcome(cx));
+        }
     }
 
     fn restore_tab(&mut self, saved: SavedTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -1264,9 +1281,7 @@ impl Workspace {
                             ws.open_menu(ev.position, items, window, cx);
                         }),
                     )
-                    .when(renaming.is_none(), |d| {
-                        d.tooltip(move |_, cx| -> AnyView { cx.new(|_| Tip(tip.clone())).into() })
-                    })
+                    .when(renaming.is_none(), |d| d.tooltip(self::tip(tip.clone())))
                     .child(
                         div()
                             .flex_none()
@@ -1446,6 +1461,7 @@ impl Workspace {
                     .on_click(cx.listener(|ws, _, window, cx| {
                         let cwd = ws.focused_cwd(cx);
                         ws.add_tab(cwd, window, cx);
+                        ws.welcome(cx);
                         ws.focus_active(window, cx);
                     })),
             )
@@ -1544,6 +1560,7 @@ impl Workspace {
 
     fn theme_banner(&self, name: &str) -> impl IntoElement {
         banner(
+            "theme-banner",
             theme().ui.warning,
             format!("No encuentro el tema «{name}»"),
             format!("Uso {} mientras tanto. Elige otro con ⌘⌥T.", theme().name),
@@ -1557,6 +1574,7 @@ impl Workspace {
             "Sigo con la configuración anterior."
         };
         banner(
+            "config-banner",
             theme().ui.danger,
             "config.toml tiene un error".into(),
             format!("{}. {using}", capitalized(&e.message)),
@@ -1569,6 +1587,7 @@ impl Workspace {
 
     fn unsaved_banner(&self, why: &str, cx: &mut Context<Self>) -> impl IntoElement {
         banner(
+            "unsaved-banner",
             theme().ui.warning,
             "No pude guardar el tema".into(),
             format!(
@@ -1592,9 +1611,14 @@ fn capitalized(s: &str) -> String {
 }
 
 /// A notice across the top of the window.
-fn banner(color: coral_theme::Rgb, title: String, text: String) -> gpui::Div {
+fn banner(
+    id: &'static str,
+    color: coral_theme::Rgb,
+    title: String,
+    text: String,
+) -> gpui::Stateful<gpui::Div> {
     let ui = theme().ui;
-    div()
+    crate::a11y::announce(div().id(id), format!("{title}. {text}"), true)
         .flex()
         .flex_none()
         .items_center()
@@ -1725,6 +1749,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &act::NewTab, window, cx| {
                 let cwd = ws.focused_cwd(cx);
                 ws.add_tab(cwd, window, cx);
+                ws.welcome(cx);
                 ws.focus_active(window, cx);
             }))
             .on_action(cx.listener(|ws, _: &act::ClosePane, window, cx| {

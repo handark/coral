@@ -96,6 +96,8 @@ pub struct SettingsView {
     section: Section,
     config: Config,
     scroll: ScrollHandle,
+    /// One per box of options, to know which one Tab got to.
+    groups: [FocusHandle; 4],
     fonts: Vec<SharedString>,
     error: Option<String>,
     key: Entity<TextField>,
@@ -209,6 +211,7 @@ impl SettingsView {
             section,
             config,
             scroll: ScrollHandle::new(),
+            groups: std::array::from_fn(|_| cx.focus_handle()),
             fonts,
             error: None,
             key,
@@ -376,25 +379,19 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Tab goes around inside the window, never to what is behind it.
-    fn step_focus(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        for _ in 0..400 {
-            if forward {
-                window.focus_next(cx);
-            } else {
-                window.focus_prev(cx);
-            }
-            if self.focus.contains_focused(window, cx) && !self.focus.is_focused(window) {
-                return;
-            }
-        }
-        self.focus.focus(window, cx);
-    }
-
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev.keystroke.key.as_str() {
             "escape" => cx.emit(SettingsEvent::Close),
-            "tab" => self.step_focus(!ev.keystroke.modifiers.shift, window, cx),
+            "tab" => {
+                let forward = !ev.keystroke.modifiers.shift;
+                crate::a11y::step_focus(&self.focus, forward, window, cx);
+                // The title is the first thing in the list.
+                let at = |g: &FocusHandle| g.contains_focused(window, cx);
+                if let Some(i) = self.groups.iter().position(at) {
+                    self.scroll.scroll_to_item(i + 1);
+                }
+                cx.notify();
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -601,6 +598,14 @@ impl SettingsView {
                     c.window.sidebar,
                     "window",
                     "sidebar",
+                    cx,
+                ),
+                self.toggle(
+                    "Carpetas recientes",
+                    "En cada pestaña nueva, hasta el primer comando",
+                    c.window.recent_folders,
+                    "window",
+                    "recent_folders",
                     cx,
                 ),
             ]),
@@ -882,10 +887,7 @@ impl SettingsView {
                 .gap(px(6.0))
                 .child(line)
                 .child(
-                    div()
-                        .id("key-status")
-                        .role(gpui::Role::Status)
-                        .aria_label(SharedString::from(text.clone()))
+                    crate::a11y::announce(div().id("key-status"), text.clone(), false)
                         .text_size(px(12.0))
                         .text_color(rgb(color))
                         .child(text),
@@ -1127,7 +1129,11 @@ impl Render for SettingsView {
                                         .text_color(rgb(ui.text_primary))
                                         .child(title),
                                 )
-                                .children(body),
+                                .children(body.into_iter().zip(&self.groups).map(
+                                    |(rows, focus)| {
+                                        div().flex_none().track_focus(focus).child(rows)
+                                    },
+                                )),
                         ),
                     )
                     .child(
@@ -1143,13 +1149,14 @@ impl Render for SettingsView {
                             .border_color(rgb(ui.border_subtle))
                             .text_size(px(12.0))
                             .child(match &self.error {
-                                Some(e) => div()
-                                    .id("settings-error")
-                                    .role(gpui::Role::Alert)
-                                    .aria_label(SharedString::from(e.clone()))
-                                    .min_w_0()
-                                    .text_color(rgb(ui.danger))
-                                    .child(e.clone()),
+                                Some(e) => crate::a11y::announce(
+                                    div().id("settings-error"),
+                                    e.clone(),
+                                    true,
+                                )
+                                .min_w_0()
+                                .text_color(rgb(ui.danger))
+                                .child(e.clone()),
                                 None => div()
                                     .id("settings-note")
                                     .min_w_0()

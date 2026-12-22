@@ -1,5 +1,6 @@
 //! Coral: a macOS terminal.
 
+mod a11y;
 mod about;
 mod actions;
 mod confirm;
@@ -52,6 +53,7 @@ opacity = 0.94        # 0.3 a 1.0
 blur = true
 padding = 12
 sidebar = true
+recent_folders = true # las últimas carpetas en cada pestaña nueva
 
 [cursor]
 shape = "block"       # block, bar o underline
@@ -418,7 +420,10 @@ fn main() {
                             if let Some(k) = demo_key(keys) {
                                 let _ = w.update(cx, |_, window, cx| {
                                     window.defer(cx, move |window, cx| {
-                                        window.dispatch_keystroke(k, cx);
+                                        window.dispatch_keystroke(k.clone(), cx);
+                                        // Buttons act when the key goes up.
+                                        let up = gpui::KeyUpEvent { keystroke: k };
+                                        window.dispatch_event(gpui::PlatformInput::KeyUp(up), cx);
                                     });
                                 });
                             }

@@ -40,9 +40,17 @@ impl About {
         Self { focus }
     }
 
-    fn on_key(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
-        if matches!(ev.keystroke.key.as_str(), "escape" | "enter") {
-            cx.emit(Close);
+    fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev.keystroke.key.as_str() {
+            "escape" => cx.emit(Close),
+            // On a link, Enter opens it.
+            "enter" if self.focus.is_focused(window) => cx.emit(Close),
+            "enter" | "space" => return,
+            "tab" => {
+                let forward = !ev.keystroke.modifiers.shift;
+                crate::a11y::step_focus(&self.focus, forward, window, cx);
+            }
+            _ => {}
         }
         cx.stop_propagation();
     }
@@ -71,6 +79,11 @@ impl Render for About {
                 .id(id)
                 .role(gpui::Role::Link)
                 .aria_label(label)
+                .tab_index(0)
+                .rounded(px(r.icon))
+                .border_1()
+                .border_color(rgba(ui.focus, 0.0))
+                .focus_visible(|s| s.border_color(rgb(ui.focus)))
                 .cursor_pointer()
                 .text_color(rgb(ui.accent_fg))
                 .hover(|s| s.underline())
@@ -93,6 +106,7 @@ impl Render for About {
                     .role(gpui::Role::Dialog)
                     .aria_label("Acerca de Coral")
                     .track_focus(&self.focus)
+                    .tab_group()
                     .on_key_down(cx.listener(Self::on_key))
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .w(px(400.0))

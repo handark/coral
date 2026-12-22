@@ -44,6 +44,8 @@ pub struct WindowConfig {
     pub padding: f32,
     /// Show the vertical tab sidebar.
     pub sidebar: bool,
+    /// Offer the folders used last in a new tab.
+    pub recent_folders: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -260,6 +262,7 @@ impl Default for WindowConfig {
             blur: true,
             padding: 12.0,
             sidebar: true,
+            recent_folders: true,
         }
     }
 }

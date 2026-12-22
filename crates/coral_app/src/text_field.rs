@@ -277,24 +277,23 @@ impl Render for TextField {
         } else {
             ui.text_primary
         };
-        let value: SharedString = if self.secret {
-            "".into()
-        } else {
-            self.buf.text().to_owned().into()
-        };
         let drawn = self.drawn.clone();
         let focus = self.focus.clone();
         let entity = cx.entity();
-        div()
-            .id("field")
-            .role(if self.secret {
-                gpui::Role::PasswordInput
-            } else {
-                gpui::Role::TextInput
-            })
+        let field = div().id("field");
+        let field = if self.secret {
+            field.role(gpui::Role::PasswordInput)
+        } else {
+            let at = self.buf.cursor();
+            let from = self
+                .buf
+                .selection()
+                .map_or(at, |r| if r.start == at { r.end } else { r.start });
+            crate::a11y::editable(field, self.buf.text().to_owned(), from, at)
+        };
+        field
             .aria_label(self.label.clone())
             .aria_placeholder(self.placeholder.clone())
-            .aria_value(value)
             .key_context("TextField")
             .track_focus(&self.focus)
             .w_full()
