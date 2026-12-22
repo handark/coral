@@ -14,6 +14,7 @@ sobre GPUI y usa libghostty-vt para entender lo que imprimen los programas.
 - **SSH con bloques y editor**, sin instalar nada en el servidor.
 - **Más de 800 temas** (los de Ghostty y Warp que tengas), con vista previa.
 - **Accesible:** VoiceOver y «Aumentar contraste».
+- **En español e inglés:** sigue el idioma de tu Mac o el que elijas en Ajustes.
 
 ## Descargar
 
