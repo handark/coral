@@ -111,6 +111,8 @@ pub struct AiConfig {
     pub excluded_dirs: Vec<String>,
     /// Show how to start a project when entering a new one.
     pub project_card: bool,
+    /// Show what will be sent, and to whom, before each request.
+    pub confirm_send: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -150,16 +152,56 @@ impl ThemeConfig {
     }
 }
 
+/// `value` as a TOML string.
+pub fn toml_string(value: &str) -> String {
+    let mut out = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// `text` (a config file) with `[theme] key = "value"` set, keeping every
 /// other line and comment as it was.
 pub fn set_theme_key(text: &str, key: &str, value: &str) -> String {
-    let quoted = format!(
-        "{key} = \"{}\"",
-        value.replace('\\', "\\\\").replace('"', "\\\"")
-    );
+    set_key(text, "theme", key, &toml_string(value))
+}
+
+/// Where the comment after a value starts, skipping `#` inside strings.
+fn comment_at(line: &str) -> Option<usize> {
+    let mut quote = None;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        match (quote, c) {
+            (Some('"'), '\\') if !escaped => {
+                escaped = true;
+                continue;
+            }
+            (Some(q), c) if c == q && !escaped => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '#') => return Some(i),
+            _ => {}
+        }
+        escaped = false;
+    }
+    None
+}
+
+/// `text` (a config file) with `key = value` (already TOML) set in
+/// `[section]`, keeping every other line and comment as it was.
+pub fn set_key(text: &str, section: &str, key: &str, value: &str) -> String {
+    let quoted = format!("{key} = {value}");
+    let title = format!("[{section}]");
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let header = |l: &str| l.trim_start().starts_with('[');
-    let start = lines.iter().position(|l| l.trim() == "[theme]");
+    let bare = |l: &str| comment_at(l).map_or(l, |i| &l[..i]).trim().to_owned();
+    let start = lines.iter().position(|l| bare(l) == title);
     match start {
         Some(s) => {
             let end = (s + 1..lines.len())
@@ -173,9 +215,8 @@ pub fn set_theme_key(text: &str, key: &str, value: &str) -> String {
             match existing {
                 Some(i) => {
                     // Keep a trailing comment after the value.
-                    let comment = lines[i]
-                        .split_once(" #")
-                        .map(|(_, c)| format!("   #{c}"))
+                    let comment = comment_at(&lines[i])
+                        .map(|at| format!("   {}", &lines[i][at..]))
                         .unwrap_or_default();
                     lines[i] = format!("{quoted}{comment}");
                 }
@@ -193,7 +234,7 @@ pub fn set_theme_key(text: &str, key: &str, value: &str) -> String {
             if lines.last().is_some_and(|l| !l.trim().is_empty()) {
                 lines.push(String::new());
             }
-            lines.push("[theme]".into());
+            lines.push(title);
             lines.push(quoted);
         }
     }
@@ -258,6 +299,7 @@ impl Default for AiConfig {
             monthly_limit_usd: 5.0,
             excluded_dirs: Vec::new(),
             project_card: true,
+            confirm_send: true,
         }
     }
 }
@@ -553,5 +595,20 @@ mod tests {
         assert_eq!(t.wanted(false), "Coral Light");
         assert_eq!(t.wanted(true), "Dracula");
         assert_eq!(t.key_to_save(true), "dark");
+    }
+
+    #[test]
+    fn any_key_can_be_set_without_touching_the_rest() {
+        let text = "[font]\nsize = 13 # pt\n\n[ai] # la IA\nbase_url = \"http://a/#x\" # local\n";
+        let out = set_key(text, "ai", "base_url", &toml_string("https://b"));
+        assert!(out.contains("base_url = \"https://b\"   # local\n"));
+        let out = set_key(&out, "ai", "confirm_send", "false");
+        let out = set_key(&out, "font", "size", "15");
+        let out = set_key(&out, "cursor", "blink", "true");
+        assert!(out.contains("size = 15   # pt"));
+        let c = Config::parse(&out).unwrap();
+        assert!(c.cursor.blink && !c.ai.confirm_send);
+        assert_eq!((c.font.size, c.ai.base_url.as_str()), (15.0, "https://b"));
+        assert_eq!(toml_string("a\"b\\"), r#""a\"b\\""#);
     }
 }

@@ -746,6 +746,17 @@ fn closest<'a>(word: &str, names: impl Iterator<Item = &'a str>) -> Option<Strin
         .filter(|n| n.chars().count().abs_diff(w.len()) <= max)
         .map(|n| (slips(&w, &n.chars().collect::<Vec<_>>()), n))
         .filter(|(d, _)| *d <= max)
+        // Short names are one letter away from many others («npm» and «nm»):
+        // only swapped letters look like a slip there.
+        .filter(|(_, n)| {
+            w.len() > 3 || {
+                let mut a: Vec<char> = n.chars().collect();
+                let mut b = w.clone();
+                a.sort_unstable();
+                b.sort_unstable();
+                a == b
+            }
+        })
         // Same first letter first: people rarely miss that one.
         .min_by_key(|(d, n)| (*d, n.chars().next() != w.first().copied(), n.len(), *n))
         .map(|(_, n)| n.to_owned())

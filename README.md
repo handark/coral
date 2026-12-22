@@ -28,8 +28,9 @@ Sistema → Privacidad y seguridad → **Abrir igualmente**.
 
 ## Configuración
 
-`⌘,` abre `~/.config/coral/config.toml`, con cada opción comentada. Los
-cambios se aplican al guardar.
+`⌘,` abre los Ajustes: apariencia, editor e IA. Todo se guarda en
+`~/.config/coral/config.toml`, con cada opción comentada, que también se puede
+editar a mano. Los cambios se aplican al momento.
 
 ## Compilar
 

@@ -13,6 +13,7 @@ mod palette;
 mod pane_tree;
 mod prompt;
 mod session_store;
+mod settings;
 mod shortcuts;
 mod terminal_view;
 mod text_field;
@@ -77,6 +78,7 @@ provider = "anthropic"  # anthropic, openai, gemini, openai-compatible u ollama
 fast_model = ""         # vacío: el habitual del proveedor (# pregunta y proyectos)
 smart_model = ""        # vacío: el habitual del proveedor (Explicar errores)
 monthly_limit_usd = 5.0
+confirm_send = true     # enseña lo que se envía antes de cada pregunta
 # OpenRouter, Groq, LM Studio y otros: provider = "openai-compatible" y su dirección
 # base_url = "https://openrouter.ai/api/v1"
 # Ollama usa el primer modelo instalado si no eliges ninguno; nada sale de tu Mac.

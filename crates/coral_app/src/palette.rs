@@ -99,13 +99,14 @@ fn commands() -> Vec<Command> {
         cmd!("Copiar salida del comando", "⌘⇧C", act::CopyBlockOutput),
         cmd!("Explicar el último error con IA", "⌘⌥E", act::ExplainError),
         cmd!("Cómo arranco este proyecto", "", act::ShowProject),
-        cmd!("Conectar la IA (API key)", "", act::SetupAiKey),
+        cmd!("Conectar la IA", "", act::SetupAiKey),
         cmd!("Copiar el comando", "⌘⌥C", act::CopyBlockCommand),
         cmd!("Repetir el comando", "⌘⌥R", act::RerunBlock),
         cmd!("Aumentar texto", "⌘+", act::IncreaseFontSize),
         cmd!("Reducir texto", "⌘-", act::DecreaseFontSize),
         cmd!("Tamaño real del texto", "⌘0", act::ResetFontSize),
-        cmd!("Abrir ajustes (config.toml)", "⌘,", act::OpenConfig),
+        cmd!("Ajustes", "⌘,", act::OpenSettings),
+        cmd!("Abrir config.toml", "", act::OpenConfig),
         cmd!("Cambiar tema", "⌘⌥T", act::SelectTheme),
         cmd!("Atajos de teclado", "⌘/", act::ShowShortcuts),
         cmd!("Pantalla completa", "⌘⌃F", act::ToggleFullScreen),
@@ -515,6 +516,6 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), list.len());
         let without = list.iter().filter(|c| c.keys.is_empty()).count();
-        assert!(without <= 2, "{without} comandos sin atajo");
+        assert!(without <= 3, "{without} comandos sin atajo");
     }
 }

@@ -127,38 +127,125 @@ pub fn usd(v: f64) -> String {
     }
 }
 
+/// The environment variable that holds the provider's key, if any does.
+fn key_variable(provider: Provider) -> Option<&'static str> {
+    provider
+        .env_vars()
+        .iter()
+        .copied()
+        .find(|var| std::env::var(var).is_ok_and(|k| !k.trim().is_empty()))
+}
+
+/// Tests use a keychain of their own; empty means the user's.
+fn keychain_file() -> Option<String> {
+    std::env::var("CORAL_KEYCHAIN_FILE")
+        .ok()
+        .filter(|f| !f.is_empty())
+}
+
+/// `security find-generic-password` for the provider's key.
+fn find_key(provider: Provider) -> Option<std::process::Command> {
+    let account = provider.keychain_account()?;
+    let mut c = std::process::Command::new("/usr/bin/security");
+    c.args([
+        "find-generic-password",
+        "-s",
+        KEYCHAIN_SERVICE,
+        "-a",
+        account,
+    ])
+    .stderr(std::process::Stdio::null());
+    Some(c)
+}
+
+/// Where the provider's key is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeySource {
+    /// This environment variable, which wins over the Keychain.
+    Variable(&'static str),
+    Keychain,
+    Missing,
+}
+
+/// Looks for the key without reading it.
+pub fn key_source(provider: Provider) -> KeySource {
+    if let Some(var) = key_variable(provider) {
+        return KeySource::Variable(var);
+    }
+    let found = find_key(provider).is_some_and(|mut c| {
+        c.args(keychain_file())
+            .stdout(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+    if found {
+        KeySource::Keychain
+    } else {
+        KeySource::Missing
+    }
+}
+
+/// Saves the key in the macOS Keychain, replacing the one there. It goes to
+/// `security` through its input, never as an argument other programs can
+/// see.
+pub fn save_key(provider: Provider, key: &str) -> Result<(), String> {
+    use std::io::Write;
+    let account = provider
+        .keychain_account()
+        .ok_or("Este proveedor no usa clave")?;
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("Pega tu clave primero".into());
+    }
+    if !key
+        .chars()
+        .all(|c| c.is_ascii_graphic() && !"\"'\\".contains(c))
+    {
+        return Err("Eso no parece una clave: tiene espacios o símbolos raros".into());
+    }
+    let failed = || "No pude guardar la clave en el llavero".to_owned();
+    let file = keychain_file()
+        .map(|f| format!(" \"{f}\""))
+        .unwrap_or_default();
+    let mut child = std::process::Command::new("/usr/bin/security")
+        .arg("-i")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|_| failed())?;
+    let line =
+        format!("add-generic-password -U -s {KEYCHAIN_SERVICE} -a {account} -w \"{key}\"{file}\n");
+    let sent = child
+        .stdin
+        .take()
+        .is_some_and(|mut i| i.write_all(line.as_bytes()).is_ok());
+    let done = child.wait().is_ok();
+    // `security -i` does not report failures: look at what is there now.
+    if sent && done && keychain_key(provider).as_deref() == Some(key) {
+        Ok(())
+    } else {
+        Err(failed())
+    }
+}
+
 /// The provider's key from its environment variable, else from the
 /// macOS Keychain.
 pub fn api_key(provider: Provider) -> Option<String> {
-    for var in provider.env_vars() {
-        if let Ok(k) = std::env::var(var)
-            && !k.trim().is_empty()
-        {
-            return Some(k.trim().to_owned());
-        }
-    }
-    let account = provider.keychain_account()?;
-    let out = std::process::Command::new("/usr/bin/security")
-        .args([
-            "find-generic-password",
-            "-s",
-            KEYCHAIN_SERVICE,
-            "-a",
-            account,
-            "-w",
-        ])
-        .stderr(std::process::Stdio::null())
+    key_variable(provider)
+        .and_then(|var| std::env::var(var).ok())
+        .map(|k| k.trim().to_owned())
+        .or_else(|| keychain_key(provider))
+}
+
+fn keychain_key(provider: Provider) -> Option<String> {
+    let out = find_key(provider)?
+        .arg("-w")
+        .args(keychain_file())
         .output()
         .ok()?;
     let key = String::from_utf8(out.stdout).ok()?.trim().to_owned();
     (out.status.success() && !key.is_empty()).then_some(key)
-}
-
-/// The command that saves the key in the Keychain; `security` asks for it
-/// without showing it, so it never lands in history.
-pub fn keychain_setup_command(provider: Provider) -> String {
-    let account = provider.keychain_account().unwrap_or("api-key");
-    format!("security add-generic-password -U -s {KEYCHAIN_SERVICE} -a {account} -w")
 }
 
 /// Whether `dir` is inside one of the excluded folders.
@@ -241,12 +328,21 @@ macOS (BSD) o que el contexto muestra instaladas. No inventes rutas ni nombres q
 aparezcan en el contexto. En el contexto algunos valores aparecen como [oculto]: son secretos \
 que el usuario no comparte, no los pidas.";
 
+/// A question ready to send: `text` is exactly what leaves the Mac, with
+/// the secrets already hidden.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prompt {
+    pub text: String,
+    /// Secrets replaced.
+    pub hidden: usize,
+    /// Short list of what is in it, for the UI.
+    pub sent: Vec<String>,
+    tier: Tier,
+    schema: Value,
+}
+
 /// Turns plain language into one command to review.
-pub fn command_for(
-    settings: &Settings,
-    ctx: &Context,
-    ask: &str,
-) -> Result<CommandAnswer, AiError> {
+pub fn command_prompt(ctx: &Context, ask: &str) -> Prompt {
     let ask = redact(ask);
     let ctx_text = redact(&ctx.render());
     let user = format!(
@@ -271,14 +367,18 @@ pub fn command_for(
     if ctx.project.is_some() {
         sent.push("el tipo de proyecto".into());
     }
-    let (v, receipt) = ask_json(
-        settings,
-        Tier::Fast,
-        &user,
-        schema,
-        ask.hidden + ctx_text.hidden,
+    Prompt {
+        text: user,
+        hidden: ask.hidden + ctx_text.hidden,
         sent,
-    )?;
+        tier: Tier::Fast,
+        schema,
+    }
+}
+
+/// Sends a [`command_prompt`].
+pub fn command_for(settings: &Settings, p: &Prompt) -> Result<CommandAnswer, AiError> {
+    let (v, receipt) = ask_json(settings, p)?;
     #[derive(Deserialize)]
     struct A {
         command: String,
@@ -304,7 +404,7 @@ pub struct Failure {
 pub const OUTPUT_LINES: usize = 80;
 
 /// Why it failed and how to fix it.
-pub fn explain(settings: &Settings, ctx: &Context, f: &Failure) -> Result<Explanation, AiError> {
+pub fn explain_prompt(ctx: &Context, f: &Failure) -> Prompt {
     let lines: Vec<&str> = f.output.lines().collect();
     let tail = lines[lines.len().saturating_sub(OUTPUT_LINES)..].join("\n");
     let ctx_text = redact(&ctx.render());
@@ -328,23 +428,24 @@ pub fn explain(settings: &Settings, ctx: &Context, f: &Failure) -> Result<Explan
     });
     let sent = vec![
         "el comando".to_owned(),
-        format!(
-            "{} líneas de salida",
-            lines
-                .len()
-                .min(OUTPUT_LINES)
-                .max(usize::from(!tail.is_empty()))
-        ),
+        match lines.len().min(OUTPUT_LINES) {
+            1 => "1 línea de salida".to_owned(),
+            n => format!("{n} líneas de salida"),
+        },
         "la carpeta".to_owned(),
     ];
-    let (v, receipt) = ask_json(
-        settings,
-        Tier::Smart,
-        &user,
-        schema,
-        ctx_text.hidden + cmd.hidden + out.hidden,
+    Prompt {
+        text: user,
+        hidden: ctx_text.hidden + cmd.hidden + out.hidden,
         sent,
-    )?;
+        tier: Tier::Smart,
+        schema,
+    }
+}
+
+/// Sends an [`explain_prompt`].
+pub fn explain(settings: &Settings, p: &Prompt) -> Result<Explanation, AiError> {
+    let (v, receipt) = ask_json(settings, p)?;
     #[derive(Deserialize)]
     struct A {
         explanation: String,
@@ -359,12 +460,7 @@ pub fn explain(settings: &Settings, ctx: &Context, f: &Failure) -> Result<Explan
 }
 
 /// How to start a project from its file list and README.
-pub fn project_steps(
-    settings: &Settings,
-    ctx: &Context,
-    files: &[String],
-    readme: &str,
-) -> Result<ProjectGuess, AiError> {
+pub fn project_prompt(ctx: &Context, files: &[String], readme: &str) -> Prompt {
     let readme: String = readme.chars().take(6000).collect();
     let readme = redact(&readme);
     let ctx_text = redact(&ctx.render());
@@ -401,14 +497,18 @@ pub fn project_steps(
         "nombres de archivos de la raíz".to_owned(),
         "el inicio del README".to_owned(),
     ];
-    let (v, receipt) = ask_json(
-        settings,
-        Tier::Fast,
-        &user,
-        schema,
-        readme.hidden + ctx_text.hidden,
+    Prompt {
+        text: user,
+        hidden: readme.hidden + ctx_text.hidden,
         sent,
-    )?;
+        tier: Tier::Fast,
+        schema,
+    }
+}
+
+/// Sends a [`project_prompt`].
+pub fn project_steps(settings: &Settings, p: &Prompt) -> Result<ProjectGuess, AiError> {
+    let (v, receipt) = ask_json(settings, p)?;
     #[derive(Deserialize)]
     struct S {
         command: String,
@@ -458,14 +558,8 @@ fn ollama_down() -> AiError {
     AiError::Http("Ollama no está abierto. Ábrelo o ejecuta `ollama serve`.".into())
 }
 
-fn ask_json(
-    settings: &Settings,
-    tier: Tier,
-    user: &str,
-    schema: Value,
-    hidden: usize,
-    sent: Vec<String>,
-) -> Result<(Value, Receipt), AiError> {
+/// Whether a request could be sent now: a key, an address and money left.
+pub fn ready(settings: &Settings) -> Result<(), AiError> {
     let p = settings.provider;
     let spent = usage::this_month();
     if spent >= settings.monthly_limit_usd {
@@ -474,30 +568,53 @@ fn ask_json(
             limit: settings.monthly_limit_usd,
         });
     }
+    if p.needs_key() && key_source(p) == KeySource::Missing {
+        return Err(AiError::NoKey(p));
+    }
+    if settings.base_url().is_empty() {
+        return Err(AiError::Setup(
+            "Falta la dirección de tu proveedor, por ejemplo https://openrouter.ai/api/v1. \
+             Ponla en Ajustes, en la sección IA."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The host that gets the question; `None` when it is this Mac.
+pub fn destination(settings: &Settings) -> Option<String> {
+    let url = settings.base_url();
+    let rest = url.split_once("://").map_or(url.as_str(), |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(v6),
+        None => host.split(':').next().unwrap_or(host),
+    };
+    let here = matches!(name, "localhost" | "127.0.0.1" | "::1");
+    (!here).then(|| host.to_owned())
+}
+
+fn ask_json(settings: &Settings, prompt: &Prompt) -> Result<(Value, Receipt), AiError> {
+    ready(settings)?;
+    let p = settings.provider;
     let key = api_key(p);
     if key.is_none() && p.needs_key() {
         return Err(AiError::NoKey(p));
     }
     let base = settings.base_url();
-    if base.is_empty() {
-        return Err(AiError::Setup(
-            "Falta `base_url` en [ai]: la dirección de tu proveedor, por ejemplo \
-             https://openrouter.ai/api/v1"
-                .into(),
-        ));
-    }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(90)))
         .http_status_as_error(false)
         .build()
         .into();
-    let mut model = settings.model(tier);
+    let mut model = settings.model(prompt.tier);
     if model.is_empty() {
         model = match p {
             Provider::Ollama => ollama_model(&base, &agent)?,
             _ => {
                 return Err(AiError::Setup(
-                    "Falta el modelo: pon `fast_model` y `smart_model` en [ai].".into(),
+                    "Falta el modelo: escríbelo en Ajustes, en la sección IA.".into(),
                 ));
             }
         };
@@ -510,8 +627,8 @@ fn ask_json(
             key: key.as_deref(),
             model: &model,
             system: SYSTEM,
-            user,
-            schema: &schema,
+            user: &prompt.text,
+            schema: &prompt.schema,
             attempt,
         });
         let mut http = agent
@@ -561,8 +678,8 @@ fn ask_json(
                 model: reply.model,
                 cost_usd: cost,
                 month_usd: month,
-                hidden,
-                sent,
+                hidden: prompt.hidden,
+                sent: prompt.sent.clone(),
             },
         ));
     }
@@ -598,9 +715,16 @@ mod tests {
 
     #[test]
     fn each_provider_has_its_own_keychain_account() {
-        assert!(keychain_setup_command(Provider::Anthropic).contains("-a anthropic-api-key"));
-        assert!(keychain_setup_command(Provider::Gemini).contains("-a gemini-api-key"));
-        assert!(!keychain_setup_command(Provider::OpenAi).contains("anthropic"));
+        let all = [
+            Provider::Anthropic,
+            Provider::OpenAi,
+            Provider::Gemini,
+            Provider::Compatible,
+        ];
+        let accounts: std::collections::HashSet<_> =
+            all.iter().filter_map(|p| p.keychain_account()).collect();
+        assert_eq!(accounts.len(), all.len());
+        assert!(accounts.contains("anthropic-api-key"));
     }
 
     #[test]
@@ -630,5 +754,52 @@ mod tests {
     fn money_is_short() {
         assert_eq!(usd(0.0042), "0,004 $");
         assert_eq!(usd(1.5), "1,50 $");
+    }
+
+    #[test]
+    fn the_preview_is_what_gets_sent_without_secrets() {
+        let p = explain_prompt(
+            &Context::default(),
+            &Failure {
+                command: "curl -H 'Authorization: Bearer abcdefghijklmnop1234'".into(),
+                exit: 1,
+                output: "GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz".into(),
+            },
+        );
+        assert!(!p.text.contains("ghp_abc"));
+        assert!(p.hidden >= 1);
+    }
+
+    #[test]
+    fn knows_what_leaves_this_mac() {
+        let to = |provider, base: &str| {
+            destination(&Settings {
+                provider,
+                base_url: base.into(),
+                ..Settings::default()
+            })
+        };
+        assert_eq!(to(Provider::Ollama, ""), None);
+        assert_eq!(to(Provider::Compatible, "http://[::1]:1234/v1"), None);
+        assert_eq!(
+            to(Provider::Anthropic, "").as_deref(),
+            Some("api.anthropic.com")
+        );
+        assert_eq!(
+            to(Provider::Ollama, "http://192.168.1.5:11434").as_deref(),
+            Some("192.168.1.5:11434")
+        );
+        assert_eq!(
+            to(Provider::Compatible, "https://localhost@evil.example/v1").as_deref(),
+            Some("evil.example")
+        );
+    }
+
+    #[test]
+    fn odd_keys_are_refused_before_reaching_the_keychain() {
+        for key in ["", "  ", "sk a", "sk\"; delete", "sk\nx", "clavé"] {
+            assert!(save_key(Provider::OpenAi, key).is_err(), "{key}");
+        }
+        assert!(save_key(Provider::Ollama, "sk-a").is_err());
     }
 }

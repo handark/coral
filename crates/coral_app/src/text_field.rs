@@ -94,7 +94,6 @@ impl TextField {
         }
     }
 
-    #[allow(dead_code)]
     pub fn secret(mut self) -> Self {
         self.secret = true;
         self
@@ -104,7 +103,6 @@ impl TextField {
         self.buf.text()
     }
 
-    #[allow(dead_code)]
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.buf.clear();
         self.buf.insert_raw(&clean(text));
@@ -112,7 +110,6 @@ impl TextField {
         cx.notify();
     }
 
-    #[allow(dead_code)]
     pub fn set_placeholder(&mut self, text: impl Into<SharedString>) {
         self.placeholder = text.into();
     }

@@ -99,8 +99,7 @@ fn openai_sends_a_bearer_key_and_reads_the_command() {
     });
     let a = coral_ai::command_for(
         &settings(Provider::OpenAi, &url, ""),
-        &ctx(),
-        "qué ocupa más",
+        &coral_ai::command_prompt(&ctx(), "qué ocupa más"),
     )
     .unwrap();
     assert_eq!(a.command, "du -sh *");
@@ -134,7 +133,11 @@ fn compatible_server_that_rejects_the_schema_still_answers() {
         exit: 1,
         output: "Error: Cannot find module 'vite'".into(),
     };
-    let e = coral_ai::explain(&settings(Provider::Compatible, &url, "qwen3"), &ctx(), &f).unwrap();
+    let e = coral_ai::explain(
+        &settings(Provider::Compatible, &url, "qwen3"),
+        &coral_ai::explain_prompt(&ctx(), &f),
+    )
+    .unwrap();
     assert_eq!(e.fixed_command, "npm install");
     assert_eq!(e.receipt.cost_usd, 0.0);
     let seen = seen.lock().unwrap();
@@ -154,8 +157,11 @@ fn gemini_uses_its_endpoint_and_key_header() {
                 "usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 10}}),
         )
     });
-    let a =
-        coral_ai::command_for(&settings(Provider::Gemini, &url, ""), &ctx(), "lista todo").unwrap();
+    let a = coral_ai::command_for(
+        &settings(Provider::Gemini, &url, ""),
+        &coral_ai::command_prompt(&ctx(), "lista todo"),
+    )
+    .unwrap();
     assert_eq!(a.command, "ls -la");
     let seen = seen.lock().unwrap();
     assert_eq!(
@@ -180,8 +186,11 @@ fn ollama_picks_the_installed_model_and_costs_nothing() {
             )
         }
     });
-    let a = coral_ai::command_for(&settings(Provider::Ollama, &url, ""), &ctx(), "dónde estoy")
-        .unwrap();
+    let a = coral_ai::command_for(
+        &settings(Provider::Ollama, &url, ""),
+        &coral_ai::command_prompt(&ctx(), "dónde estoy"),
+    )
+    .unwrap();
     assert_eq!(a.command, "pwd");
     assert_eq!(a.receipt.cost_usd, 0.0);
     let seen = seen.lock().unwrap();
@@ -195,8 +204,7 @@ fn ollama_closed_says_how_to_open_it() {
     // Nothing listens on port 9 (discard) on macOS.
     let e = coral_ai::command_for(
         &settings(Provider::Ollama, "http://127.0.0.1:9", "llama3"),
-        &ctx(),
-        "x",
+        &coral_ai::command_prompt(&ctx(), "x"),
     )
     .unwrap_err();
     assert!(
@@ -208,10 +216,29 @@ fn ollama_closed_says_how_to_open_it() {
 #[test]
 fn compatible_without_an_address_asks_for_one() {
     setup_env();
-    let e =
-        coral_ai::command_for(&settings(Provider::Compatible, "", "m"), &ctx(), "x").unwrap_err();
+    let e = coral_ai::command_for(
+        &settings(Provider::Compatible, "", "m"),
+        &coral_ai::command_prompt(&ctx(), "x"),
+    )
+    .unwrap_err();
     assert!(
-        matches!(&e, AiError::Setup(m) if m.contains("base_url")),
+        matches!(&e, AiError::Setup(m) if m.contains("dirección")),
         "{e}"
     );
+}
+
+/// Needs a keychain of its own in CORAL_KEYCHAIN_FILE, never the user's:
+/// `cargo test -p coral_ai -- --ignored keychain`.
+#[test]
+#[ignore]
+fn keys_go_to_the_keychain_and_back() {
+    use coral_ai::KeySource;
+    assert!(std::env::var("CORAL_KEYCHAIN_FILE").is_ok_and(|f| !f.is_empty()));
+    let p = Provider::Compatible;
+    assert_eq!(coral_ai::key_source(p), KeySource::Missing);
+    for key in ["sk-prueba-1", "sk-prueba-2_$x`y"] {
+        coral_ai::save_key(p, key).unwrap();
+        assert_eq!(coral_ai::key_source(p), KeySource::Keychain);
+        assert_eq!(coral_ai::api_key(p).as_deref(), Some(key));
+    }
 }

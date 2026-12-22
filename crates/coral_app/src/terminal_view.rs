@@ -86,6 +86,8 @@ pub enum TerminalEvent {
     Exited,
     /// A right click: the menu for that spot.
     Menu(gpui::Point<Pixels>, Vec<Item>),
+    /// The AI needs a key: its settings.
+    ConnectAi,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -2737,7 +2739,6 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::go_to_last_error))
             .on_action(cx.listener(Self::explain_last_error))
             .on_action(cx.listener(Self::show_project))
-            .on_action(cx.listener(Self::setup_ai_key))
             .on_action(cx.listener(Self::copy_block_output))
             .on_action(cx.listener(Self::copy_block_command))
             .on_action(cx.listener(Self::scroll_to_bottom))

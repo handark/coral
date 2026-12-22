@@ -20,6 +20,7 @@ use crate::context_menu::{ContextMenu, Item, MenuEvent};
 use crate::paint::{rgb, rgba, selection_line};
 use crate::pane_tree::{Axis, Direction, Node, PaneId};
 use crate::session_store::{SavedTab, SavedWindow};
+use crate::settings::{Section, SettingsEvent, SettingsView};
 use crate::shortcuts::Shortcuts;
 use crate::terminal_view::{TabInfo, TerminalEvent, TerminalView, group_thousands, short_duration};
 use crate::text_field::{FieldEvent, TextField};
@@ -153,6 +154,10 @@ pub struct Workspace {
     _renaming_sub: Option<Subscription>,
     menu: Option<Entity<ContextMenu>>,
     _menu_sub: Option<Subscription>,
+    settings: Option<Entity<SettingsView>>,
+    _settings_sub: Option<Subscription>,
+    /// The theme picker was opened from the settings: go back to them.
+    back_to_settings: bool,
     shortcuts: Option<Entity<Shortcuts>>,
     _shortcuts_sub: Option<Subscription>,
     palette: Option<Entity<crate::palette::Palette>>,
@@ -193,6 +198,9 @@ impl Workspace {
             _renaming_sub: None,
             menu: None,
             _menu_sub: None,
+            settings: None,
+            _settings_sub: None,
+            back_to_settings: false,
             shortcuts: None,
             _shortcuts_sub: None,
             palette: None,
@@ -257,6 +265,7 @@ impl Workspace {
                         let items = items.iter().map(Item::copy).collect();
                         ws.open_menu(*at, items, window, cx);
                     }
+                    TerminalEvent::ConnectAi => ws.open_settings(Section::Ai, window, cx),
                 },
             ),
         ];
@@ -704,6 +713,8 @@ impl Workspace {
     fn close_light(&mut self) {
         self.menu = None;
         self._menu_sub = None;
+        self.settings = None;
+        self._settings_sub = None;
         self.shortcuts = None;
         self._shortcuts_sub = None;
     }
@@ -734,6 +745,34 @@ impl Workspace {
                 }),
             );
         self.menu = Some(menu);
+        cx.notify();
+    }
+
+    fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm.is_some() || self.theme_picker.is_some() {
+            return;
+        }
+        self.close_light();
+        self.palette = None;
+        let view = cx.new(|cx| SettingsView::new(section, window, cx));
+        self._settings_sub =
+            Some(
+                cx.subscribe_in(&view, window, |ws, _, ev: &SettingsEvent, window, cx| {
+                    ws.settings = None;
+                    ws._settings_sub = None;
+                    ws.focus_active(window, cx);
+                    match ev {
+                        SettingsEvent::Close => {}
+                        SettingsEvent::PickTheme => {
+                            ws.toggle_theme_picker(window, cx);
+                            ws.back_to_settings = ws.theme_picker.is_some();
+                        }
+                        SettingsEvent::OpenFile => ws.open_config(window, cx),
+                    }
+                    cx.notify();
+                }),
+            );
+        self.settings = Some(view);
         cx.notify();
     }
 
@@ -978,6 +1017,9 @@ impl Workspace {
                 ws.theme_picker = None;
                 ws._theme_picker_sub = None;
                 ws.focus_active(window, cx);
+                if std::mem::take(&mut ws.back_to_settings) {
+                    ws.open_settings(Section::Look, window, cx);
+                }
                 cx.notify();
             },
         ));
@@ -1638,6 +1680,7 @@ impl Render for Workspace {
             && self.confirm.is_none()
             && self.menu.is_none()
             && self.shortcuts.is_none()
+            && self.settings.is_none()
             && self.renaming.is_none()
         {
             self.sync_focus(window, cx);
@@ -1757,6 +1800,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &act::CommandPalette, w, cx| ws.toggle_palette(w, cx)))
             .on_action(cx.listener(|ws, _: &act::SelectTheme, w, cx| ws.toggle_theme_picker(w, cx)))
             .on_action(cx.listener(|ws, _: &act::RenameTab, w, cx| ws.rename_tab(ws.active, w, cx)))
+            .on_action(cx.listener(|ws, _: &act::OpenSettings, w, cx| {
+                ws.open_settings(Section::Look, w, cx);
+            }))
+            .on_action(cx.listener(|ws, _: &act::SetupAiKey, w, cx| {
+                ws.open_settings(Section::Ai, w, cx);
+            }))
             .on_action(cx.listener(|ws, _: &act::ShowShortcuts, w, cx| ws.show_shortcuts(w, cx)))
             .on_action(cx.listener(|ws, _: &act::About, w, cx| ws.show_about(w, cx)))
             .on_action(cx.listener(|_, _: &act::Minimize, w, _| w.minimize_window()))
@@ -1804,6 +1853,7 @@ impl Render for Workspace {
             })
             .children(self.drag_cover(cx))
             .when_some(self.menu.clone(), |d, m| d.child(m))
+            .when_some(self.settings.clone(), |d, s| d.child(s))
             .when_some(self.shortcuts.clone(), |d, s| d.child(s))
             .when_some(self.palette.clone(), |d, p| d.child(p))
             .when_some(self.theme_picker.clone(), |d, p| d.child(p))
