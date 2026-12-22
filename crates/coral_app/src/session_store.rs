@@ -12,6 +12,9 @@ pub struct SavedTab {
     pub focused: PaneId,
     /// Working directory of each pane, in `tree.panes()` order.
     pub cwds: Vec<Option<PathBuf>>,
+    /// The name the user gave the tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -19,6 +22,8 @@ pub struct SavedWindow {
     pub tabs: Vec<SavedTab>,
     pub active: usize,
     pub sidebar: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -82,12 +87,24 @@ mod tests {
                 tree,
                 focused: 2,
                 cwds: vec![Some("/tmp".into()), None],
+                name: Some("servidor".into()),
             }],
             active: 0,
             sidebar: true,
+            sidebar_width: Some(260.0),
         };
         save(&path, vec![w.clone()]).unwrap();
         assert_eq!(load(&path).unwrap().windows, vec![w]);
+
+        // Files from before tabs had names still open.
+        std::fs::write(
+            &path,
+            r#"{"version":1,"windows":[{"tabs":[{"tree":{"Leaf":1},"focused":1,"cwds":[null]}],"active":0,"sidebar":true}]}"#,
+        )
+        .unwrap();
+        let old = load(&path).unwrap();
+        assert_eq!(old.windows[0].tabs[0].name, None);
+        assert_eq!(old.windows[0].sidebar_width, None);
 
         std::fs::write(&path, "{nope").unwrap();
         assert_eq!(load(&path), None);

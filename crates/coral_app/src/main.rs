@@ -3,6 +3,7 @@
 mod about;
 mod actions;
 mod confirm;
+mod context_menu;
 mod git;
 mod history;
 mod history_panel;
@@ -12,7 +13,9 @@ mod palette;
 mod pane_tree;
 mod prompt;
 mod session_store;
+mod shortcuts;
 mod terminal_view;
+mod text_field;
 mod theme_picker;
 mod themes;
 mod workspace;
@@ -160,6 +163,59 @@ fn save_session(cx: &mut App) {
     }
 }
 
+fn demo_key(keys: &str) -> Option<gpui::Keystroke> {
+    // Leaked: the error of `parse` borrows its text for good.
+    gpui::Keystroke::parse(Box::leak(keys.to_owned().into_boxed_str())).ok()
+}
+
+/// The events of a scripted click or drag (see `CORAL_DEMO_ACTIONS`).
+fn demo_mouse(kind: &str, n: &[f32]) -> Vec<gpui::PlatformInput> {
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput as In};
+    let &[x, y, ..] = n else { return Vec::new() };
+    let from = point(px(x), px(y));
+    let button = if kind == "rtap" {
+        MouseButton::Right
+    } else {
+        MouseButton::Left
+    };
+    let to = match n {
+        [_, _, x, y] => point(px(*x), px(*y)),
+        _ => from,
+    };
+    let moved = |position, pressed_button| {
+        In::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button,
+            ..Default::default()
+        })
+    };
+    let mut out = vec![moved(from, None)];
+    if kind == "hover" {
+        return out;
+    }
+    let clicks = if n.len() == 3 { n[2] as usize } else { 1 };
+    for click_count in 1..=clicks {
+        out.push(In::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            click_count,
+            ..Default::default()
+        }));
+        if kind == "drag" {
+            let mid = point((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
+            out.push(moved(mid, Some(button)));
+            out.push(moved(to, Some(button)));
+        }
+        out.push(In::MouseUp(MouseUpEvent {
+            button,
+            position: to,
+            click_count,
+            ..Default::default()
+        }));
+    }
+    out
+}
+
 /// The config as it was last loaded, for new windows.
 pub(crate) struct CurrentConfig(pub(crate) Rc<Config>);
 impl gpui::Global for CurrentConfig {}
@@ -199,6 +255,10 @@ fn main() {
         cx.on_action(|_: &act::Hide, cx| cx.hide());
         cx.on_action(|_: &act::HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &act::ShowAll, cx| cx.unhide_other_apps());
+        cx.on_action(|_: &act::OpenGuide, cx| cx.open_url("https://coralterm.app/docs/"));
+        cx.on_action(|_: &act::ReportProblem, cx| {
+            cx.open_url(&format!("{}/issues/new", about::REPO));
+        });
         // With a window open, the workspace opens settings in a tab; this
         // only runs with no window, so TextEdit it is.
         cx.on_action(move |_: &act::OpenConfig, _cx| {
@@ -310,6 +370,31 @@ fn main() {
                     if name.starts_with("wait:") {
                         continue;
                     }
+                    // Real mouse events in the window, a frame apart:
+                    // `tap:x,y[,clicks]`, `rtap:x,y`, `drag:x1,y1,x2,y2`.
+                    if let Some((kind, at)) = name.split_once(':')
+                        && matches!(kind, "tap" | "rtap" | "drag" | "hover")
+                    {
+                        let n: Vec<f32> = at
+                            .split(',')
+                            .filter_map(|v| v.trim().parse().ok())
+                            .collect();
+                        for ev in demo_mouse(kind, &n) {
+                            cx.update(|cx| {
+                                if let Some(w) = workspaces(cx).into_iter().next() {
+                                    let _ = w.update(cx, |_, window, cx| {
+                                        window.defer(cx, move |window, cx| {
+                                            window.dispatch_event(ev, cx);
+                                            window.refresh();
+                                        });
+                                    });
+                                }
+                            });
+                            let frame = Duration::from_millis(60);
+                            cx.background_executor().timer(frame).await;
+                        }
+                        continue;
+                    }
                     cx.update(|cx| {
                         let Some(w) = workspaces(cx).into_iter().next() else {
                             return;
@@ -318,11 +403,23 @@ fn main() {
                             || name.starts_with("key:")
                             || name.starts_with("paste:")
                             || name.starts_with("click:")
+                            || name.starts_with("menu:")
                         {
                             let _ = w.update(cx, |ws, window, cx| {
                                 ws.demo_step(&name, cx);
                                 window.refresh();
                             });
+                            return;
+                        }
+                        // A real key press, through the shortcuts.
+                        if let Some(keys) = name.strip_prefix("press:") {
+                            if let Some(k) = demo_key(keys) {
+                                let _ = w.update(cx, |_, window, cx| {
+                                    window.defer(cx, move |window, cx| {
+                                        window.dispatch_keystroke(k, cx);
+                                    });
+                                });
+                            }
                             return;
                         }
                         if name == "refresh" {

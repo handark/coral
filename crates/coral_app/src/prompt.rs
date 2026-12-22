@@ -4,6 +4,7 @@
 //! ↑ history all live here. The view decides when it is active and paints
 //! what [`PromptEditor::layout`] returns.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -33,6 +34,15 @@ pub struct Menu {
     pub selected: usize,
 }
 
+/// Why part of the command is underlined in red.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub range: std::ops::Range<usize>,
+    pub text: String,
+    /// The command it most likely wanted to be.
+    pub fix: Option<String>,
+}
+
 struct HistNav {
     prefix: String,
     items: Vec<String>,
@@ -53,6 +63,8 @@ pub struct PromptEditor {
     /// `user@host` and folder while the shell at the prompt is reached over
     /// ssh. `cwd` then stays the last local folder.
     pub remote: Option<(String, String)>,
+    /// The last unknown word and its likely fix, so it is worked out once.
+    fix_for: RefCell<Option<(String, u64, Option<String>)>>,
 }
 
 /// One cell of the editor, in viewport coordinates.
@@ -114,6 +126,7 @@ impl PromptEditor {
             cwd,
             next: None,
             remote: None,
+            fix_for: RefCell::default(),
         }
     }
 
@@ -140,6 +153,69 @@ impl PromptEditor {
 
     pub fn lexed(&self) -> lex::Lexed {
         lex::lex(self.buf.text(), &self.commands, &self.cwd)
+    }
+
+    /// The first thing underlined in red, explained.
+    pub fn problem(&self) -> Option<Problem> {
+        let text = self.buf.text();
+        let t = self
+            .lexed()
+            .tokens
+            .into_iter()
+            .find(|t| matches!(t.kind, Kind::UnknownCommand | Kind::Error))?;
+        let word = text.get(t.range.clone())?.to_owned();
+        if t.kind == Kind::Error {
+            let q = word.chars().next().unwrap_or('"');
+            return Some(Problem {
+                range: t.range,
+                text: format!("Falta cerrar la comilla {q}"),
+                fix: None,
+            });
+        }
+        if word.contains('/') {
+            return Some(Problem {
+                range: t.range,
+                text: format!("No existe {word}"),
+                fix: None,
+            });
+        }
+        let mut cache = self.fix_for.borrow_mut();
+        let fix = match &*cache {
+            Some((w, g, fix)) if *w == word && *g == self.commands_generation => fix.clone(),
+            _ => {
+                let fix = closest(&word, self.commands.names());
+                *cache = Some((word.clone(), self.commands_generation, fix.clone()));
+                fix
+            }
+        };
+        Some(Problem {
+            range: t.range,
+            text: format!("No encuentro el comando «{word}»"),
+            fix,
+        })
+    }
+
+    /// Puts the likely command in place of the unknown one.
+    pub fn apply_fix(&mut self) -> bool {
+        let Some((range, fix)) = self.problem().and_then(|p| Some((p.range, p.fix?))) else {
+            return false;
+        };
+        let at = self.buf.cursor();
+        self.buf.break_undo();
+        self.buf.replace(range.clone(), &fix);
+        self.buf.break_undo();
+        // The cursor stays where it was in the rest of the command.
+        if at > range.end {
+            self.buf.move_to(at - range.len() + fix.len(), false);
+        }
+        self.menu = None;
+        self.hist = None;
+        true
+    }
+
+    /// Esc has something of the editor's own to undo or close.
+    pub fn uses_escape(&self) -> bool {
+        self.menu.is_some() || self.hist.is_some() || self.buf.selection().is_some()
     }
 
     /// The rest of the suggested command, shown in grey after the cursor.
@@ -309,6 +385,10 @@ impl PromptEditor {
                 }
                 _ => {}
             }
+        }
+
+        if key == "tab" && m.alt && !m.cmd && !m.ctrl {
+            return self.apply_fix().then_some(Effect::Redraw);
         }
 
         let had_menu = self.menu.is_some();
@@ -652,6 +732,45 @@ impl PromptEditor {
     }
 }
 
+/// The known command a mistyped `word` is closest to: one slip in short
+/// words, two in longer ones. Swapped letters count as one slip.
+fn closest<'a>(word: &str, names: impl Iterator<Item = &'a str>) -> Option<String> {
+    let w: Vec<char> = word.chars().collect();
+    let max = match w.len() {
+        0..=2 => return None,
+        3..=5 => 1,
+        _ => 2,
+    };
+    names
+        .filter(|n| n.chars().next().is_some_and(|c| c.is_alphanumeric()))
+        .filter(|n| n.chars().count().abs_diff(w.len()) <= max)
+        .map(|n| (slips(&w, &n.chars().collect::<Vec<_>>()), n))
+        .filter(|(d, _)| *d <= max)
+        // Same first letter first: people rarely miss that one.
+        .min_by_key(|(d, n)| (*d, n.chars().next() != w.first().copied(), n.len(), *n))
+        .map(|(_, n)| n.to_owned())
+}
+
+/// Edits between two words (Damerau-Levenshtein, adjacent swaps only).
+fn slips(a: &[char], b: &[char]) -> usize {
+    let mut rows = vec![(0..=b.len()).collect::<Vec<_>>()];
+    for i in 1..=a.len() {
+        let mut row = vec![i];
+        for j in 1..=b.len() {
+            let same = usize::from(a[i - 1] != b[j - 1]);
+            let mut d = (rows[i - 1][j] + 1)
+                .min(row[j - 1] + 1)
+                .min(rows[i - 1][j - 1] + same);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d = d.min(rows[i - 2][j - 2] + 1);
+            }
+            row.push(d);
+        }
+        rows.push(row);
+    }
+    rows[a.len()][b.len()]
+}
+
 pub fn build_commands(path: Option<&str>, names: &[String], remote: bool) -> CommandSet {
     if remote {
         return CommandSet::remote(names.iter().filter(|n| !n.is_empty()).cloned());
@@ -783,6 +902,35 @@ mod tests {
             Some(Effect::Submit("ls -d crates/coral_editor/".into()))
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_red_underline_says_why_and_fixes_it() {
+        let mut e = editor();
+        e.commands = Arc::new(CommandSet::new(
+            ["docker", "git", "dockerd", "ls"].map(String::from),
+        ));
+        e.insert("dcoker ps");
+        let p = e.problem().unwrap();
+        assert_eq!(p.text, "No encuentro el comando «dcoker»");
+        assert_eq!(p.fix.as_deref(), Some("docker"));
+        let alt = KeyMods { alt: true, ..NONE };
+        assert_eq!(e.key("tab", alt, &[]), Some(Effect::Redraw));
+        assert_eq!(e.buf.text(), "docker ps");
+        assert_eq!(e.buf.cursor(), 9);
+        assert_eq!(e.problem(), None);
+        assert_eq!(e.key("tab", alt, &[]), None);
+        e.buf.undo();
+        assert_eq!(e.buf.text(), "dcoker ps");
+
+        let mut e = editor();
+        e.commands = Arc::new(CommandSet::new(["git".to_owned()]));
+        e.insert("zzzz");
+        assert_eq!(e.problem().unwrap().fix, None);
+        e.buf.set_text("./no-existe");
+        assert_eq!(e.problem().unwrap().text, "No existe ./no-existe");
+        e.buf.set_text("git commit -m 'a");
+        assert_eq!(e.problem().unwrap().text, "Falta cerrar la comilla '");
     }
 
     #[test]

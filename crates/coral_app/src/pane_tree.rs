@@ -259,6 +259,25 @@ impl Node {
         }
     }
 
+    /// Puts the divider of the split at `path` (false: first child, true:
+    /// second) at `ratio` of its space.
+    pub fn set_ratio(&mut self, path: &[bool], new: f32) {
+        let Node::Split {
+            ratio,
+            first,
+            second,
+            ..
+        } = self
+        else {
+            return;
+        };
+        match path.split_first() {
+            None => *ratio = new.clamp(MIN_RATIO, MAX_RATIO),
+            Some((false, rest)) => first.set_ratio(rest, new),
+            Some((true, rest)) => second.set_ratio(rest, new),
+        }
+    }
+
     /// Renames every pane through `f` (for restoring a saved tree).
     pub fn map_ids(&self, f: &impl Fn(PaneId) -> PaneId) -> Node {
         match self {
@@ -311,6 +330,21 @@ mod tests {
         assert!(t.split(1, Axis::Horizontal, 2));
         assert!(t.split(2, Axis::Vertical, 3));
         t
+    }
+
+    #[test]
+    fn a_dragged_divider_moves_only_its_split() {
+        let mut t = Node::Leaf(1);
+        t.split(1, Axis::Horizontal, 2);
+        t.split(2, Axis::Vertical, 3);
+        t.set_ratio(&[true], 0.3);
+        t.set_ratio(&[], 0.95);
+        t.set_ratio(&[false, true], 0.2); // no split there: nothing happens
+        let Node::Split { ratio, second, .. } = &t else {
+            panic!()
+        };
+        assert_eq!(*ratio, MAX_RATIO);
+        assert!(matches!(**second, Node::Split { ratio, .. } if ratio == 0.3));
     }
 
     #[test]

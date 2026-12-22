@@ -27,15 +27,18 @@ use gpui::{
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::actions as act;
+use crate::context_menu::Item;
 use crate::history_panel::HistoryPanel;
 use crate::input::{KeyMods, Route, route};
 use crate::paint::{self, Layout, Overlays, rgb, rgba, selection_line};
-use crate::prompt::{EditorPaint, Effect, PromptEditor};
+use crate::prompt::{EditorPaint, Effect, Problem, PromptEditor};
 
 mod assist;
 
 /// Half a blink: on for this long, then off for as long.
 const BLINK: Duration = Duration::from_millis(530);
+/// An unknown command is explained once typing stops for this long.
+const TYPING_PAUSE: Duration = Duration::from_millis(700);
 
 /// `/home/ana/src` → `~/src` for a remote home we can only guess from the
 /// path (`/home/<user>`, `/Users/<user>`, `/root`).
@@ -77,8 +80,13 @@ fn bare_shell(command: &str) -> bool {
     SHELLS.contains(&name) && words.all(|w| w.starts_with('-'))
 }
 
-/// Emitted when the shell exits, so the window can close the tab.
-pub struct Exited;
+/// What a terminal tells its window.
+pub enum TerminalEvent {
+    /// The shell ended, so its pane can close.
+    Exited,
+    /// A right click: the menu for that spot.
+    Menu(gpui::Point<Pixels>, Vec<Item>),
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Drag {
@@ -120,6 +128,8 @@ pub struct TabInfo {
     pub running_for: Option<Duration>,
     /// Exit code of the last command that finished (shell integration).
     pub last_exit: Option<i32>,
+    /// That command, to tell apart tabs in the same folder.
+    pub last_command: Option<SharedString>,
     /// The block picked with ⌘↑/⌘↓, for the status bar.
     pub selected_block: Option<BlockSummary>,
 }
@@ -166,6 +176,11 @@ pub struct TerminalView {
     editor_anchor: (u16, u16),
     history_panel: Option<HistoryPanel>,
     assist: assist::Assist,
+    /// What is underlined in red, once it is worth explaining.
+    problem: Option<Problem>,
+    /// Whether its note goes below the prompt (else above).
+    problem_below: Option<bool>,
+    _pause: Option<gpui::Task<()>>,
     _commands_task: Option<gpui::Task<()>>,
     /// Command to run as soon as the shell shows its first prompt.
     run_at_prompt: Option<String>,
@@ -176,7 +191,7 @@ pub struct TerminalView {
     _ticker: gpui::Task<()>,
 }
 
-impl EventEmitter<Exited> for TerminalView {}
+impl EventEmitter<TerminalEvent> for TerminalView {}
 
 impl Focusable for TerminalView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -287,6 +302,9 @@ impl TerminalView {
             editor_anchor: (0, 0),
             history_panel: None,
             assist: assist::Assist::default(),
+            problem: None,
+            problem_below: None,
+            _pause: None,
             _commands_task: None,
             run_at_prompt: None,
             typed_at: std::time::Instant::now(),
@@ -384,6 +402,13 @@ impl TerminalView {
                     .find(|b| b.end_row.is_some())
                     .and_then(|b| b.exit)
             }),
+            last_command: snap.and_then(|s| {
+                s.blocks
+                    .iter()
+                    .rev()
+                    .find(|b| b.end_row.is_some() && !b.command.trim().is_empty())
+                    .map(|b| assist::one_line(b.command.trim(), 60).into())
+            }),
             selected_block: self.selected().map(|b| BlockSummary {
                 command: b.command.clone().into(),
                 exit: b.exit,
@@ -402,8 +427,21 @@ impl TerminalView {
 
     // ---- keyboard -------------------------------------------------------
 
-    fn on_key(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    /// A key was pressed: the cursor stays solid, and the notes that wait
+    /// for a pause get a repaint when it comes.
+    fn typed(&mut self, cx: &mut Context<Self>) {
         self.typed_at = std::time::Instant::now();
+        self._pause = self.editing().then(|| {
+            cx.spawn(async move |this, cx| {
+                let wait = TYPING_PAUSE + Duration::from_millis(20);
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+        });
+    }
+
+    fn on_key(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.typed(cx);
         self.pull_snapshot();
         self.sync_editor(cx);
         let ks = &ev.keystroke;
@@ -499,7 +537,70 @@ impl TerminalView {
         });
     }
 
-    /// Right and middle clicks only matter to programs that read the mouse.
+    /// What a right click offers at `row`: the selection first, then the
+    /// command under the pointer, then the pane.
+    fn menu_items(&mut self, row: Option<u32>) -> Vec<Item> {
+        let editing = self.editing();
+        let selection =
+            self.has_selection || (editing && self.editor.buf.selected_text().is_some());
+        let block = row
+            .and_then(|r| self.block_at(r))
+            .filter(|b| b.end_row.is_some() && !b.command.is_empty());
+        // The commands below act on the selected block: make it this one.
+        self.selected_block = block.as_ref().map(|b| b.id);
+        let mut items = vec![
+            Item::new("Copiar", "⌘C", selection, act::Copy),
+            Item::new("Pegar", "⌘V", true, act::Paste),
+            Item::new("Seleccionar todo", "⌘A", true, act::SelectAll),
+            Item::Separator,
+        ];
+        if let Some(b) = &block {
+            items.extend([
+                Item::new("Copiar la salida", "⌘⇧C", true, act::CopyBlockOutput),
+                Item::new("Copiar el comando", "⌘⌥C", true, act::CopyBlockCommand),
+                Item::new(
+                    "Repetir el comando",
+                    "⌘⌥R",
+                    self.at_prompt(),
+                    act::RerunBlock,
+                ),
+            ]);
+            if b.failed() {
+                items.push(Item::new(
+                    "Explicar el error con IA",
+                    "⌘⌥E",
+                    editing,
+                    act::ExplainError,
+                ));
+            }
+            items.push(Item::new("Buscar en este comando…", "⌘F", true, act::Find));
+        } else {
+            items.push(Item::new("Buscar…", "⌘F", true, act::Find));
+        }
+        items.extend([
+            Item::Separator,
+            Item::new("Dividir a la derecha", "⌘D", true, act::SplitRight),
+            Item::new("Dividir hacia abajo", "⌘⇧D", true, act::SplitDown),
+            Item::new("Cerrar panel", "⌘W", true, act::ClosePane),
+        ]);
+        items
+    }
+
+    fn open_menu(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        self.pull_snapshot();
+        let row = self
+            .layout
+            .borrow()
+            .cell_at(position)
+            .and_then(|(col, row)| self.screen_point(col, row))
+            .map(|p| p.row);
+        let items = self.menu_items(row);
+        cx.emit(TerminalEvent::Menu(position, items));
+        cx.notify();
+    }
+
+    /// Right and middle clicks go to programs that read the mouse; anywhere
+    /// else the right one opens the menu.
     fn on_other_mouse_down(
         &mut self,
         ev: &MouseDownEvent,
@@ -507,6 +608,10 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.focus.focus(window, cx);
+        if ev.button == MouseButton::Right && !self.reports_mouse(ev.modifiers.shift) {
+            self.open_menu(ev.position, cx);
+            return;
+        }
         if !self.reports_mouse(ev.modifiers.shift)
             || self.layout.borrow().cell_at(ev.position).is_none()
         {
@@ -523,6 +628,11 @@ impl TerminalView {
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+        // ⌃ click is the Mac's other right click.
+        if ev.modifiers.control && !self.reports_mouse(ev.modifiers.shift) {
+            self.open_menu(ev.position, cx);
+            return;
+        }
         let layout = *self.layout.borrow();
 
         // Scrollbar: drag the thumb, or jump to where the track was clicked.
@@ -757,6 +867,38 @@ impl TerminalView {
         }
         if let Some(text) = self.session.selection_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// ⌘Z, ⌘⇧Z and ⌘X only touch the command being typed.
+    fn edit_command(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
+        self.pull_snapshot();
+        if self.find.is_none() && self.history_panel.is_none() && self.editing() {
+            let mods = KeyMods {
+                cmd: true,
+                shift,
+                ..KeyMods::default()
+            };
+            self.editor_key(key, mods, cx);
+        }
+    }
+
+    fn undo(&mut self, _: &act::Undo, _w: &mut Window, cx: &mut Context<Self>) {
+        self.edit_command("z", false, cx);
+    }
+
+    fn redo(&mut self, _: &act::Redo, _w: &mut Window, cx: &mut Context<Self>) {
+        self.edit_command("z", true, cx);
+    }
+
+    fn cut(&mut self, _: &act::Cut, _w: &mut Window, cx: &mut Context<Self>) {
+        self.edit_command("x", false, cx);
+    }
+
+    fn rerun(&mut self, _: &act::RerunBlock, _w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(b) = self.target_block() {
+            self.rerun_block(&b);
+            cx.notify();
         }
     }
 
@@ -1254,6 +1396,13 @@ impl TerminalView {
                     });
                 }
             }
+        } else if let Some((c, r)) = step.strip_prefix("menu:").and_then(|t| t.split_once(',')) {
+            // Scripted right click at a cell.
+            let l = *self.layout.borrow();
+            let at = l
+                .cell_bounds(c.parse().unwrap_or(0), r.parse().unwrap_or(0), 1)
+                .center();
+            self.open_menu(at, cx);
         } else if step == "key:select-last" {
             self.selected_block = self
                 .command_blocks()
@@ -2029,7 +2178,7 @@ impl TerminalView {
     }
 
     fn insert_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.typed_at = std::time::Instant::now();
+        self.typed(cx);
         self.pull_snapshot();
         self.sync_editor(cx);
         if let Some(f) = self.find.as_mut() {
@@ -2076,7 +2225,7 @@ impl TerminalView {
     fn check_exit(&mut self, cx: &mut Context<Self>) {
         if self.session.has_exited() && !self.exited {
             self.exited = true;
-            cx.emit(Exited);
+            cx.emit(TerminalEvent::Exited);
         }
         cx.notify();
     }
@@ -2087,7 +2236,7 @@ impl TerminalView {
         self.refresh_process();
         if self.session.has_exited() && !self.exited {
             self.exited = true;
-            cx.emit(Exited);
+            cx.emit(TerminalEvent::Exited);
         }
         let after = self.tab_info();
         // Running time shows in whole seconds, so a running program repaints.
@@ -2437,6 +2586,7 @@ impl Render for TerminalView {
                 theme(),
             ));
         }
+        self.update_problem();
 
         let ui = theme().ui;
         let entity = cx.entity();
@@ -2571,6 +2721,10 @@ impl Render for TerminalView {
             .h_full()
             .relative()
             .on_key_down(cx.listener(Self::on_key))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(Self::rerun))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::select_all))
@@ -2611,6 +2765,7 @@ impl Render for TerminalView {
                     .children(self.next_hint_view())
                     .children(self.project_card_view(cx))
                     .children(self.assist_panel_view(cx))
+                    .children(self.problem_view(cx))
                     .children(self.completion_menu(cx))
                     .children(self.history_view(cx))
                     .when_some(self.find.as_ref(), |d, f| d.child(self.find_bar(f, cx))),

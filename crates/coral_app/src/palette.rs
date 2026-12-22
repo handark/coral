@@ -71,6 +71,7 @@ fn commands() -> Vec<Command> {
         cmd!("Dividir hacia abajo", "⌘⇧D", act::SplitDown),
         cmd!("Cerrar panel", "⌘W", act::ClosePane),
         cmd!("Cerrar pestaña", "⌘⇧W", act::CloseTab),
+        cmd!("Cambiar el nombre de la pestaña", "⌘⇧R", act::RenameTab),
         cmd!("Pestaña siguiente", "⌃⇥", act::NextTab),
         cmd!("Pestaña anterior", "⌃⇧⇥", act::PreviousTab),
         cmd!("Panel siguiente", "⌘]", act::FocusNextPane),
@@ -100,15 +101,23 @@ fn commands() -> Vec<Command> {
         cmd!("Cómo arranco este proyecto", "", act::ShowProject),
         cmd!("Conectar la IA (API key)", "", act::SetupAiKey),
         cmd!("Copiar el comando", "⌘⌥C", act::CopyBlockCommand),
+        cmd!("Repetir el comando", "⌘⌥R", act::RerunBlock),
         cmd!("Aumentar texto", "⌘+", act::IncreaseFontSize),
         cmd!("Reducir texto", "⌘-", act::DecreaseFontSize),
         cmd!("Tamaño real del texto", "⌘0", act::ResetFontSize),
         cmd!("Abrir ajustes (config.toml)", "⌘,", act::OpenConfig),
         cmd!("Cambiar tema", "⌘⌥T", act::SelectTheme),
+        cmd!("Atajos de teclado", "⌘/", act::ShowShortcuts),
         cmd!("Pantalla completa", "⌘⌃F", act::ToggleFullScreen),
         cmd!("Minimizar ventana", "⌘M", act::Minimize),
         cmd!("Salir de Coral", "⌘Q", act::Quit),
     ]
+}
+
+/// Every shortcut the palette shows.
+#[cfg(test)]
+pub fn shortcuts() -> Vec<SharedString> {
+    commands().into_iter().map(|c| c.keys).collect()
 }
 
 /// Lowercase without accents, so «pestana» finds «pestaña».

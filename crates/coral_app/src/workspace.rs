@@ -9,16 +9,20 @@ use std::time::Duration;
 use coral_config::{Config, ConfigError};
 use coral_theme::Theme;
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, FontWeight, SharedString, Subscription, Window,
-    WindowBackgroundAppearance, div, prelude::*, px, relative,
+    AnyElement, AnyView, App, Bounds, Context, Entity, Focusable, FontWeight, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Subscription, Window,
+    WindowBackgroundAppearance, canvas, div, prelude::*, px, relative,
 };
 
 use crate::actions as act;
 use crate::confirm::{Answer, Confirm, Target};
+use crate::context_menu::{ContextMenu, Item, MenuEvent};
 use crate::paint::{rgb, rgba, selection_line};
 use crate::pane_tree::{Axis, Direction, Node, PaneId};
 use crate::session_store::{SavedTab, SavedWindow};
-use crate::terminal_view::{Exited, TabInfo, TerminalView, group_thousands, short_duration};
+use crate::shortcuts::Shortcuts;
+use crate::terminal_view::{TabInfo, TerminalEvent, TerminalView, group_thousands, short_duration};
+use crate::text_field::{FieldEvent, TextField};
 
 /// The theme every part of the window paints with; it can change at any
 /// moment (theme picker, macOS appearance).
@@ -27,6 +31,10 @@ fn theme() -> &'static Theme {
 }
 const UI_FONT: &str = ".SystemUIFont";
 const SIDEBAR_WIDTH: f32 = 220.0;
+const SIDEBAR_MIN: f32 = 150.0;
+const SIDEBAR_MAX: f32 = 420.0;
+/// How wide the zone to grab a divider is.
+const GRAB: f32 = 8.0;
 const RESIZE_STEP: f32 = 0.05;
 
 pub fn background_for(config: &Config) -> WindowBackgroundAppearance {
@@ -43,6 +51,41 @@ struct Tab {
     tree: Node,
     focused: PaneId,
     zoomed: bool,
+    /// The name the user gave it; else it is named after what it does.
+    name: Option<String>,
+}
+
+/// A divider being dragged.
+enum Resizing {
+    Sidebar,
+    Split {
+        path: Vec<bool>,
+        axis: Axis,
+        /// The space both sides share.
+        area: Bounds<Pixels>,
+    },
+}
+
+/// A small label by the pointer.
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = theme().ui;
+        div()
+            .max_w(px(520.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(theme().radii.icon))
+            .bg(rgb(ui.bg_raised))
+            .border_1()
+            .border_color(rgb(ui.track))
+            .shadow_md()
+            .font_family(UI_FONT)
+            .text_size(px(12.0))
+            .text_color(rgb(ui.text_body))
+            .child(self.0.clone())
+    }
 }
 
 /// How a pane is doing, from least to most worth a look.
@@ -103,6 +146,15 @@ pub struct Workspace {
     panes: HashMap<PaneId, Pane>,
     next_pane: PaneId,
     sidebar: bool,
+    sidebar_width: f32,
+    resizing: Option<Resizing>,
+    /// The tab whose name is being typed, by its first pane.
+    renaming: Option<(PaneId, Entity<TextField>)>,
+    _renaming_sub: Option<Subscription>,
+    menu: Option<Entity<ContextMenu>>,
+    _menu_sub: Option<Subscription>,
+    shortcuts: Option<Entity<Shortcuts>>,
+    _shortcuts_sub: Option<Subscription>,
     palette: Option<Entity<crate::palette::Palette>>,
     _palette_sub: Option<Subscription>,
     theme_picker: Option<Entity<crate::theme_picker::ThemePicker>>,
@@ -135,6 +187,14 @@ impl Workspace {
             active: 0,
             panes: HashMap::new(),
             next_pane: 1,
+            sidebar_width: SIDEBAR_WIDTH,
+            resizing: None,
+            renaming: None,
+            _renaming_sub: None,
+            menu: None,
+            _menu_sub: None,
+            shortcuts: None,
+            _shortcuts_sub: None,
             palette: None,
             _palette_sub: None,
             theme_picker: None,
@@ -160,6 +220,9 @@ impl Workspace {
         match restore.filter(|r| !r.tabs.is_empty()) {
             Some(saved) => {
                 ws.sidebar = saved.sidebar;
+                if let Some(w) = saved.sidebar_width.filter(|w| w.is_finite()) {
+                    ws.sidebar_width = w.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+                }
                 for tab in saved.tabs {
                     ws.restore_tab(tab, window, cx);
                 }
@@ -185,9 +248,17 @@ impl Workspace {
         let view = cx.new(|cx| TerminalView::new(config, cwd, window, cx));
         let subscriptions = [
             cx.observe(&view, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&view, window, move |ws, _, _: &Exited, window, cx| {
-                ws.close_pane(id, window, cx);
-            }),
+            cx.subscribe_in(
+                &view,
+                window,
+                move |ws, _, ev: &TerminalEvent, window, cx| match ev {
+                    TerminalEvent::Exited => ws.close_pane(id, window, cx),
+                    TerminalEvent::Menu(at, items) => {
+                        let items = items.iter().map(Item::copy).collect();
+                        ws.open_menu(*at, items, window, cx);
+                    }
+                },
+            ),
         ];
         self.panes.insert(
             id,
@@ -228,6 +299,7 @@ impl Workspace {
     }
 
     fn add_tab(&mut self, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_light();
         let id = self.spawn_pane(cwd, window, cx);
         let at = (self.active + 1).min(self.tabs.len());
         self.tabs.insert(
@@ -236,6 +308,7 @@ impl Workspace {
                 tree: Node::Leaf(id),
                 focused: id,
                 zoomed: false,
+                name: None,
             },
         );
         self.active = at;
@@ -256,6 +329,7 @@ impl Workspace {
             tree,
             focused,
             zoomed: false,
+            name: saved.name,
         });
     }
 
@@ -341,6 +415,8 @@ impl Workspace {
         self._palette_sub = None;
         self.about = None;
         self._about_sub = None;
+        self.close_light();
+        self.end_rename();
         if self.theme_picker.take().is_some() {
             self._theme_picker_sub = None;
             crate::themes::sync(cx);
@@ -518,6 +594,22 @@ impl Workspace {
             }
             return;
         }
+        if let (Some(m), Some(key)) = (&self.menu, step.strip_prefix("key:")) {
+            m.update(cx, |m, cx| m.key(key, cx));
+            return;
+        }
+        if let (Some(s), Some(key)) = (&self.shortcuts, step.strip_prefix("key:")) {
+            s.update(cx, |s, cx| s.key(key, cx));
+            return;
+        }
+        if let Some((_, f)) = &self.renaming {
+            if let Some(text) = step.strip_prefix("type:") {
+                f.update(cx, |f, cx| f.insert(text, cx));
+            } else if let Some(key) = step.strip_prefix("key:") {
+                f.update(cx, |f, cx| f.key(key, gpui::Modifiers::default(), cx));
+            }
+            return;
+        }
         // `type:` while the palette is open goes to its search field.
         if let (Some(p), Some(text)) = (&self.palette, step.strip_prefix("type:")) {
             p.update(cx, |p, cx| p.insert(text, cx));
@@ -592,10 +684,12 @@ impl Workspace {
                         .collect(),
                     tree: t.tree.clone(),
                     focused: t.focused,
+                    name: t.name.clone(),
                 })
                 .collect(),
             active: self.active,
             sidebar: self.sidebar,
+            sidebar_width: Some(self.sidebar_width),
         }
     }
 
@@ -606,12 +700,231 @@ impl Workspace {
         }
     }
 
+    /// Closes what a new overlay or tab would leave behind.
+    fn close_light(&mut self) {
+        self.menu = None;
+        self._menu_sub = None;
+        self.shortcuts = None;
+        self._shortcuts_sub = None;
+    }
+
+    // ---- context menu and shortcuts ---------------------------------------
+
+    fn open_menu(
+        &mut self,
+        at: gpui::Point<Pixels>,
+        items: Vec<Item>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.confirm.is_some() {
+            return;
+        }
+        let menu = cx.new(|cx| ContextMenu::new(at, items, window, cx));
+        self._menu_sub =
+            Some(
+                cx.subscribe_in(&menu, window, |ws, _, ev: &MenuEvent, window, cx| {
+                    ws.menu = None;
+                    ws._menu_sub = None;
+                    ws.focus_active(window, cx);
+                    if let MenuEvent::Run(action) = ev {
+                        let action = action.boxed_clone();
+                        window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+                    }
+                }),
+            );
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
+    fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcuts.is_some() || self.confirm.is_some() {
+            return;
+        }
+        self.close_light();
+        let view = cx.new(|cx| Shortcuts::new(window, cx));
+        self._shortcuts_sub = Some(cx.subscribe_in(
+            &view,
+            window,
+            |ws, _, _: &crate::shortcuts::Close, window, cx| {
+                ws.shortcuts = None;
+                ws._shortcuts_sub = None;
+                ws.focus_active(window, cx);
+            },
+        ));
+        self.shortcuts = Some(view);
+        cx.notify();
+    }
+
+    // ---- tab names --------------------------------------------------------
+
+    /// The name of a tab: the user's, else what goes on in it.
+    fn tab_title(&self, tab: &Tab, info: &TabInfo) -> SharedString {
+        tab.name
+            .clone()
+            .map_or_else(|| info.title.clone(), Into::into)
+    }
+
+    /// Types a new name in place of the tab's. Empty goes back to the
+    /// automatic one.
+    fn rename_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(i) else { return };
+        if self.confirm.is_some() {
+            return;
+        }
+        let info = self.tab_info(tab, cx);
+        let title = self.tab_title(tab, &info);
+        let id = tab.tree.panes()[0];
+        self.active = i;
+        self.sidebar = true;
+        let field = cx.new(|cx| {
+            let mut f = TextField::new("Nombre de la pestaña", info.title, &title, window, cx);
+            f.select_all();
+            f
+        });
+        field.read(cx).focus_handle(cx).focus(window, cx);
+        self._renaming_sub =
+            Some(
+                cx.subscribe_in(&field, window, |ws, _, ev: &FieldEvent, window, cx| {
+                    match ev {
+                        FieldEvent::Changed => return,
+                        FieldEvent::Cancel => ws.end_rename(),
+                        FieldEvent::Submit | FieldEvent::Blur => ws.keep_name(cx),
+                    }
+                    if !matches!(ev, FieldEvent::Blur) {
+                        ws.focus_active(window, cx);
+                    }
+                    cx.notify();
+                }),
+            );
+        self.renaming = Some((id, field));
+        cx.notify();
+    }
+
+    /// Gives the tab the name typed so far.
+    fn keep_name(&mut self, cx: &App) {
+        let Some((id, field)) = self.renaming.take() else {
+            return;
+        };
+        self._renaming_sub = None;
+        let text = field.read(cx).text().trim().to_owned();
+        let Some(i) = self.tabs.iter().position(|t| t.tree.contains(id)) else {
+            return;
+        };
+        // Unchanged, the automatic name stays automatic.
+        let auto = self.tab_info(&self.tabs[i], cx).title;
+        self.tabs[i].name = (!text.is_empty() && text != auto.as_ref()).then_some(text);
+    }
+
+    fn end_rename(&mut self) {
+        self.renaming = None;
+        self._renaming_sub = None;
+    }
+
+    // ---- dividers ---------------------------------------------------------
+
+    fn sidebar_shown(&self, window: &Window) -> f32 {
+        // A narrow window keeps at least half for the terminal.
+        let half = f32::from(window.viewport_size().width) / 2.0;
+        self.sidebar_width.min(half)
+    }
+
+    fn drag_divider(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.resizing = None;
+            cx.notify();
+            return;
+        }
+        match &self.resizing {
+            Some(Resizing::Sidebar) => {
+                self.sidebar_width = f32::from(ev.position.x).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+            }
+            Some(Resizing::Split { path, axis, area }) => {
+                let ratio = match axis {
+                    Axis::Horizontal => (ev.position.x - area.left()) / area.size.width,
+                    Axis::Vertical => (ev.position.y - area.top()) / area.size.height,
+                };
+                if ratio.is_finite()
+                    && let Some(tab) = self.tabs.get_mut(self.active)
+                {
+                    tab.tree.set_ratio(path, ratio);
+                }
+            }
+            None => return,
+        }
+        cx.notify();
+    }
+
+    /// The zone over a divider: drag to resize, double click to reset.
+    fn divider(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        axis: Axis,
+        label: &'static str,
+        on_down: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let ui = theme().ui;
+        let side = axis == Axis::Horizontal;
+        div()
+            .id(id)
+            .role(gpui::Role::Splitter)
+            .aria_label(label)
+            .group("divider")
+            .absolute()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(side, |d| d.w(px(GRAB)).h_full().cursor_col_resize())
+            .when(!side, |d| d.h(px(GRAB)).w_full().cursor_row_resize())
+            .child(
+                div()
+                    .when(side, |d| d.w(px(2.0)).h_full())
+                    .when(!side, |d| d.h(px(2.0)).w_full())
+                    .group_hover("divider", |s| s.bg(rgba(ui.accent, 0.7))),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |ws, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    on_down(ws, ev.click_count, cx);
+                    cx.notify();
+                }),
+            )
+    }
+
+    /// While a divider moves, the whole window follows the pointer.
+    fn drag_cover(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let side = match self.resizing.as_ref()? {
+            Resizing::Sidebar => true,
+            Resizing::Split { axis, .. } => *axis == Axis::Horizontal,
+        };
+        let done = |ws: &mut Self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
+            ws.resizing = None;
+            cx.notify();
+        };
+        Some(
+            div()
+                .id("drag-cover")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .when(side, |d| d.cursor_col_resize())
+                .when(!side, |d| d.cursor_row_resize())
+                .on_mouse_move(cx.listener(|ws, ev, _, cx| ws.drag_divider(ev, cx)))
+                .on_mouse_up(MouseButton::Left, cx.listener(done))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(done)),
+        )
+    }
+
     // ---- about ----------------------------------------------------------
 
     fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.about.is_some() || self.confirm.is_some() {
             return;
         }
+        self.close_light();
         let about = cx.new(|cx| crate::about::About::new(window, cx));
         self._about_sub = Some(cx.subscribe_in(
             &about,
@@ -641,6 +954,7 @@ impl Workspace {
         }
         self.palette = None;
         self._palette_sub = None;
+        self.close_light();
         let picker = cx.new(|cx| crate::theme_picker::ThemePicker::new(window, cx));
         self._theme_picker_sub = Some(cx.subscribe_in(
             &picker,
@@ -682,6 +996,7 @@ impl Workspace {
             self.focus_active(window, cx);
             return;
         }
+        self.close_light();
         let palette = cx.new(|cx| crate::palette::Palette::new(window, cx));
         self._palette_sub = Some(cx.subscribe_in(
             &palette,
@@ -710,7 +1025,7 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    fn render_node(&self, node: &Node) -> AnyElement {
+    fn render_node(&self, node: &Node, path: &[bool], cx: &mut Context<Self>) -> AnyElement {
         let ui = theme().ui;
         match node {
             Node::Leaf(id) => match self.view(*id) {
@@ -737,7 +1052,7 @@ impl Workspace {
                     .overflow_hidden()
                     .when(horizontal, |d| d.h_full().w(relative(*ratio)))
                     .when(!horizontal, |d| d.w_full().h(relative(*ratio)))
-                    .child(self.render_node(first));
+                    .child(self.render_node(first, &[path, &[false]].concat(), cx));
                 let b = div()
                     .flex()
                     .flex_1()
@@ -747,26 +1062,74 @@ impl Workspace {
                     .border_color(rgb(ui.border_subtle))
                     .when(horizontal, |d| d.h_full().border_l_1())
                     .when(!horizontal, |d| d.w_full().border_t_1())
-                    .child(self.render_node(second));
+                    .child(self.render_node(second, &[path, &[true]].concat(), cx));
+                let area = Rc::new(std::cell::Cell::new(Bounds::default()));
+                let measured = area.clone();
+                let (axis, at) = (*axis, path.to_vec());
+                let id = path.iter().fold(1usize, |n, b| n * 2 + usize::from(*b));
+                let grab = self
+                    .divider(
+                        ("divider", id),
+                        axis,
+                        "Divisor de paneles",
+                        move |ws, clicks, _| {
+                            if clicks > 1 {
+                                if let Some(t) = ws.tabs.get_mut(ws.active) {
+                                    t.tree.set_ratio(&at, 0.5);
+                                }
+                                ws.resizing = None;
+                                return;
+                            }
+                            ws.resizing = Some(Resizing::Split {
+                                path: at.clone(),
+                                axis,
+                                area: area.get(),
+                            });
+                        },
+                        cx,
+                    )
+                    // Mostly over the second pane: the first one's
+                    // scrollbar ends right before the divider.
+                    .when(horizontal, |d| d.left(relative(*ratio)).ml(px(-2.0)))
+                    .when(!horizontal, |d| d.top(relative(*ratio)).mt(px(-GRAB / 2.0)));
                 div()
                     .flex()
                     .size_full()
+                    .relative()
                     .when(horizontal, |d| d.flex_row())
                     .when(!horizontal, |d| d.flex_col())
+                    .child(
+                        canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
                     .child(a)
                     .child(b)
+                    .child(grab)
                     .into_any_element()
             }
         }
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let ui = theme().ui;
         let r = theme().radii;
         let opacity = self.config.window.opacity;
+        let titles: Vec<SharedString> = self
+            .tabs
+            .iter()
+            .map(|t| self.tab_title(t, &self.tab_info(t, cx)))
+            .collect();
         let mut list = div().flex().flex_col().gap(px(4.0));
         for (i, tab) in self.tabs.iter().enumerate() {
             let info = self.tab_info(tab, cx);
+            let title = titles[i].clone();
+            let repeated = titles.iter().filter(|t| **t == title).count() > 1;
+            let renaming = self
+                .renaming
+                .as_ref()
+                .filter(|(id, _)| tab.tree.contains(*id))
+                .map(|(_, f)| f.clone());
             let selected = i == self.active;
             let panes = tab.tree.panes().len();
             let others: Vec<PaneState> = tab
@@ -791,6 +1154,9 @@ impl Workspace {
                 format!("falló · código {code}").into()
             } else if info.remote {
                 format!("ssh · {}", info.subtitle).into()
+            } else if let Some(last) = info.last_command.clone().filter(|_| repeated) {
+                // Two tabs in one folder: what they did tells them apart.
+                last
             } else {
                 match &info.branch {
                     Some(b) => format!("{b} · {}", info.subtitle).into(),
@@ -803,15 +1169,23 @@ impl Workspace {
                 0..=7 => format!("⌘{}", i + 1).into(),
                 _ => "".into(),
             };
+            let mut tip = title.to_string();
+            if info.subtitle != title {
+                tip.push_str(&format!(" · {}", info.subtitle));
+            }
+            if let Some(c) = &info.last_command {
+                tip.push_str(&format!(" · último: {c}"));
+            }
+            let tip = SharedString::from(tip);
             let group: SharedString = format!("tab-{i}").into();
             list = list.child(
                 div()
                     .id(("tab", i))
                     .role(gpui::Role::Tab)
                     .aria_label(SharedString::from(if panes > 1 {
-                        format!("{}, {detail}, {}", info.title, panes_line(panes, &others))
+                        format!("{title}, {detail}, {}", panes_line(panes, &others))
                     } else {
-                        format!("{}, {detail}", info.title)
+                        format!("{title}, {detail}")
                     }))
                     .aria_selected(selected)
                     .group(group.clone())
@@ -828,7 +1202,29 @@ impl Workspace {
                     })
                     .when(selected, |d| d.bg(rgb(ui.accent_bg)))
                     .when(!selected, |d| d.hover(|s| s.bg(rgba(ui.bg_raised, 0.6))))
-                    .on_click(cx.listener(move |ws, _, window, cx| ws.activate(i, window, cx)))
+                    .on_click(cx.listener(move |ws, ev: &gpui::ClickEvent, window, cx| {
+                        if ev.click_count() == 2 {
+                            ws.rename_tab(i, window, cx);
+                        } else if ev.click_count() == 1 {
+                            ws.activate(i, window, cx);
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |ws, ev: &MouseDownEvent, window, cx| {
+                            ws.activate(i, window, cx);
+                            let items = vec![
+                                Item::new("Cambiar el nombre…", "⌘⇧R", true, act::RenameTab),
+                                Item::new("Nueva pestaña", "⌘T", true, act::NewTab),
+                                Item::Separator,
+                                Item::new("Cerrar pestaña", "⌘⇧W", true, act::CloseTab),
+                            ];
+                            ws.open_menu(ev.position, items, window, cx);
+                        }),
+                    )
+                    .when(renaming.is_none(), |d| {
+                        d.tooltip(move |_, cx| -> AnyView { cx.new(|_| Tip(tip.clone())).into() })
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -863,7 +1259,17 @@ impl Workspace {
                                     .line_height(px(17.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(ui.text_primary))
-                                    .child(info.title.clone()),
+                                    .map(|d| match renaming {
+                                        Some(field) => d
+                                            .mx(px(-4.0))
+                                            .px(px(3.0))
+                                            .rounded(px(r.icon))
+                                            .bg(rgb(ui.bg_base))
+                                            .border_1()
+                                            .border_color(rgb(ui.focus))
+                                            .child(field),
+                                        None => d.child(title),
+                                    }),
                             )
                             .child(
                                 div()
@@ -907,6 +1313,8 @@ impl Workspace {
                             .child(
                                 div()
                                     .id(("close-tab", i))
+                                    .role(gpui::Role::Button)
+                                    .aria_label("Cerrar pestaña")
                                     .absolute()
                                     .invisible()
                                     .group_hover(group, |s| s.visible())
@@ -932,7 +1340,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(SIDEBAR_WIDTH))
+            .w(px(width))
             .h_full()
             .pt(px(48.0))
             .px(px(8.0))
@@ -1218,10 +1626,19 @@ pub fn kbd(label: &'static str) -> impl IntoElement {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = theme().ui;
+        // A click elsewhere, or anything else that takes the keyboard.
+        if let Some((_, f)) = &self.renaming
+            && !f.read(cx).focus_handle(cx).is_focused(window)
+        {
+            self.keep_name(cx);
+        }
         if self.palette.is_none()
             && self.theme_picker.is_none()
             && self.about.is_none()
             && self.confirm.is_none()
+            && self.menu.is_none()
+            && self.shortcuts.is_none()
+            && self.renaming.is_none()
         {
             self.sync_focus(window, cx);
         }
@@ -1239,12 +1656,13 @@ impl Render for Workspace {
         }
 
         let info = self.tab_info(tab, cx);
-        window.set_window_title(&info.title);
+        window.set_window_title(&self.tab_title(tab, &info));
+        let sidebar_width = self.sidebar_shown(window);
         let opacity = self.config.window.opacity;
         let content = if tab.zoomed {
-            self.render_node(&Node::Leaf(tab.focused))
+            self.render_node(&Node::Leaf(tab.focused), &[], cx)
         } else {
-            self.render_node(&tab.tree)
+            self.render_node(&tab.tree, &[], cx)
         };
         let status = self.status_bar(&info, tab);
 
@@ -1338,10 +1756,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|ws, _: &act::CommandPalette, w, cx| ws.toggle_palette(w, cx)))
             .on_action(cx.listener(|ws, _: &act::SelectTheme, w, cx| ws.toggle_theme_picker(w, cx)))
+            .on_action(cx.listener(|ws, _: &act::RenameTab, w, cx| ws.rename_tab(ws.active, w, cx)))
+            .on_action(cx.listener(|ws, _: &act::ShowShortcuts, w, cx| ws.show_shortcuts(w, cx)))
             .on_action(cx.listener(|ws, _: &act::About, w, cx| ws.show_about(w, cx)))
             .on_action(cx.listener(|_, _: &act::Minimize, w, _| w.minimize_window()))
             .on_action(cx.listener(|_, _: &act::ToggleFullScreen, w, _| w.toggle_fullscreen()))
-            .when(self.sidebar, |d| d.child(self.sidebar(cx)))
+            .when(self.sidebar, |d| d.child(self.sidebar(sidebar_width, cx)))
             .child(
                 div()
                     .flex()
@@ -1363,6 +1783,28 @@ impl Render for Workspace {
                     .child(div().flex().flex_1().min_h_0().child(content))
                     .child(status),
             )
+            .when(self.sidebar, |d| {
+                let grab = self
+                    .divider(
+                        "sidebar-divider",
+                        Axis::Horizontal,
+                        "Ancho de la barra de pestañas",
+                        |ws, clicks, _| {
+                            if clicks > 1 {
+                                ws.sidebar_width = SIDEBAR_WIDTH;
+                                ws.resizing = None;
+                            } else {
+                                ws.resizing = Some(Resizing::Sidebar);
+                            }
+                        },
+                        cx,
+                    )
+                    .left(px(sidebar_width - GRAB / 2.0));
+                d.child(grab)
+            })
+            .children(self.drag_cover(cx))
+            .when_some(self.menu.clone(), |d, m| d.child(m))
+            .when_some(self.shortcuts.clone(), |d, s| d.child(s))
             .when_some(self.palette.clone(), |d, p| d.child(p))
             .when_some(self.theme_picker.clone(), |d, p| d.child(p))
             .when_some(self.about.clone(), |d, a| d.child(a))

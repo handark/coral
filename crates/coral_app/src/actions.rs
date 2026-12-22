@@ -21,6 +21,9 @@ actions!(
         Minimize,
         ToggleFullScreen,
         OpenConfig,
+        Undo,
+        Redo,
+        Cut,
         Copy,
         Paste,
         SelectAll,
@@ -74,6 +77,11 @@ actions!(
         SelectTheme,
         ShowProject,
         SetupAiKey,
+        RerunBlock,
+        RenameTab,
+        ShowShortcuts,
+        OpenGuide,
+        ReportProblem,
     ]
 );
 
@@ -86,6 +94,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("cmd-,", OpenConfig, None),
+        KeyBinding::new("cmd-z", Undo, t),
+        KeyBinding::new("shift-cmd-z", Redo, t),
+        KeyBinding::new("cmd-x", Cut, t),
         KeyBinding::new("cmd-c", Copy, t),
         KeyBinding::new("cmd-v", Paste, t),
         KeyBinding::new("cmd-a", SelectAll, t),
@@ -100,6 +111,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-cmd-t", SelectTheme, None),
         KeyBinding::new("shift-cmd-c", CopyBlockOutput, t),
         KeyBinding::new("alt-cmd-c", CopyBlockCommand, t),
+        KeyBinding::new("alt-cmd-r", RerunBlock, t),
+        KeyBinding::new("shift-cmd-r", RenameTab, None),
+        KeyBinding::new("cmd-/", ShowShortcuts, None),
         KeyBinding::new("cmd-end", ScrollToBottom, t),
         KeyBinding::new("shift-pageup", ScrollPageUp, t),
         KeyBinding::new("shift-pagedown", ScrollPageDown, t),
@@ -170,6 +184,10 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Cerrar pestaña", CloseTab),
         ]),
         Menu::new("Edición").items([
+            MenuItem::os_action("Deshacer", Undo, OsAction::Undo),
+            MenuItem::os_action("Rehacer", Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cortar", Cut, OsAction::Cut),
             MenuItem::os_action("Copiar", Copy, OsAction::Copy),
             MenuItem::os_action("Pegar", Paste, OsAction::Paste),
             MenuItem::os_action("Seleccionar todo", SelectAll, OsAction::SelectAll),
@@ -180,6 +198,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Copiar salida del comando", CopyBlockOutput),
             MenuItem::action("Copiar el comando", CopyBlockCommand),
+            MenuItem::action("Repetir el comando", RerunBlock),
         ]),
         Menu::new("Visualización").items([
             MenuItem::action("Aumentar texto", IncreaseFontSize),
@@ -206,10 +225,18 @@ pub fn menus() -> Vec<Menu> {
         Menu::new("Ventana").items([
             MenuItem::action("Minimizar", Minimize),
             MenuItem::separator(),
+            MenuItem::action("Cambiar el nombre de la pestaña…", RenameTab),
             MenuItem::action("Pestaña siguiente", NextTab),
             MenuItem::action("Pestaña anterior", PreviousTab),
             MenuItem::action("Panel siguiente", FocusNextPane),
             MenuItem::action("Panel anterior", FocusPreviousPane),
+        ]),
+        // macOS adds its search field to a menu with this name.
+        Menu::new("Ayuda").items([
+            MenuItem::action("Atajos de teclado", ShowShortcuts),
+            MenuItem::action("Guía de Coral", OpenGuide),
+            MenuItem::separator(),
+            MenuItem::action("Informar de un problema…", ReportProblem),
         ]),
     ]
 }

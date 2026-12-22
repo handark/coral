@@ -70,6 +70,9 @@ pub(super) enum Panel {
     },
 }
 
+/// Height the note about a red underline takes next to the prompt.
+pub(super) const PROBLEM_ROOM: f32 = 30.0;
+
 /// Folder history says you know: no card for it.
 const FAMILIAR_RUNS: usize = 3;
 
@@ -329,7 +332,7 @@ impl TerminalView {
                 cx.notify();
                 return true;
             }
-            if self.editor.buf.is_empty() && self.assist.card.take().is_some() {
+            if !self.editor.uses_escape() && self.assist.card.take().is_some() {
                 cx.notify();
                 return true;
             }
@@ -632,10 +635,18 @@ impl TerminalView {
     fn over_prompt(&self, d: gpui::Div, room: f32) -> gpui::Div {
         let l = *self.layout.borrow();
         let (_, y) = self.cell_pos(0, self.editor_anchor.1);
+        // Leaves room for the note about a red underline on the same side.
+        let gap = |below| {
+            if self.problem_below == Some(below) {
+                px(8.0 + PROBLEM_ROOM)
+            } else {
+                px(8.0)
+            }
+        };
         if y > px(room) {
-            d.bottom(l.bounds.size.height - y + px(8.0))
+            d.bottom(l.bounds.size.height - y + gap(false))
         } else {
-            d.top(y + l.cell_h + px(8.0))
+            d.top(y + l.cell_h + gap(true))
         }
     }
 
@@ -815,10 +826,21 @@ impl TerminalView {
             .shadow_lg()
             .font_family(UI_FONT)
             .child(
+                close_button("proj-close", "Cerrar la tarjeta del proyecto")
+                    .absolute()
+                    .top(px(10.0))
+                    .right(px(10.0))
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.assist.card = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
+                    .pr(px(24.0))
                     .child(
                         div()
                             .text_size(px(15.0))
@@ -969,6 +991,15 @@ impl TerminalView {
                                         .child(c),
                                 )
                             }),
+                    )
+                    .child(
+                        close_button("assist-close", "Cerrar la respuesta").on_click(cx.listener(
+                            |v, _, _, cx| {
+                                v.assist.panel = None;
+                                v.assist.ai_task = None;
+                                cx.notify();
+                            },
+                        )),
                     ),
             )
             .child(
@@ -1021,6 +1052,118 @@ impl TerminalView {
         Some(self.over_prompt(panel_box, 200.0))
     }
 
+    /// Works out whether the red underline needs its note, and on which side
+    /// of the prompt it fits. Waits for a pause while the word is typed.
+    pub(super) fn update_problem(&mut self) {
+        self.problem = None;
+        self.problem_below = None;
+        if !self.editing()
+            || self.find.is_some()
+            || self.history_panel.is_some()
+            || self.editor.menu.is_some()
+            || self.editor.buf.text().starts_with('#')
+        {
+            return;
+        }
+        let Some(p) = self.editor.problem() else {
+            return;
+        };
+        let here =
+            p.range.start <= self.editor.buf.cursor() && self.editor.buf.cursor() <= p.range.end;
+        if here && self.typed_at.elapsed() < super::TYPING_PAUSE {
+            return;
+        }
+        let rows = self.snapshot.as_ref().map_or(0, |s| s.rows);
+        let last = self
+            .editor_paint
+            .as_ref()
+            .and_then(|e| e.rows.iter().map(|r| r.0).max())
+            .unwrap_or(self.editor_anchor.1);
+        self.problem_below = Some(last + 2 < rows);
+        self.problem = Some(p);
+    }
+
+    /// «No encuentro el comando «dcoker» · ¿Quisiste decir docker? ⌥⇥».
+    pub(super) fn problem_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let p = self.problem.as_ref()?;
+        let below = self.problem_below?;
+        let paint = self.editor_paint.as_ref()?;
+        let ui = theme().ui;
+        let l = *self.layout.borrow();
+        let rows = paint.rows.iter().map(|r| r.0);
+        let col = paint
+            .hits
+            .iter()
+            .find(|h| h.2 >= p.range.start)
+            .map_or(0, |h| h.0);
+        let (x, first) = self.cell_pos(col, rows.clone().min().unwrap_or(0));
+        let (_, last) = self.cell_pos(0, rows.max().unwrap_or(0));
+        // A long command far to the right still leaves room for the note.
+        let x = (x - px(8.0))
+            .min(l.bounds.size.width - px(420.0))
+            .max(px(8.0));
+        Some(
+            div()
+                .absolute()
+                .left(x)
+                .map(|d| {
+                    if below {
+                        d.top(last + l.cell_h + px(4.0))
+                    } else {
+                        d.bottom(l.bounds.size.height - first + px(4.0))
+                    }
+                })
+                .max_w(l.bounds.size.width - x - px(8.0))
+                .occlude()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .h(px(24.0))
+                .px(px(8.0))
+                .rounded(px(theme().radii.icon))
+                .bg(rgba(ui.bg_raised, 0.98))
+                .border_1()
+                .border_color(rgba(ui.danger, 0.4))
+                .font_family(UI_FONT)
+                .text_size(px(12.0))
+                .text_color(rgb(ui.text_body))
+                .child(div().min_w_0().truncate().child(p.text.clone()))
+                .when_some(p.fix.clone(), |d, fix| {
+                    d.child(
+                        div()
+                            .id("fix-command")
+                            .role(gpui::Role::Button)
+                            .aria_label(SharedString::from(format!("Cambiar por {fix}")))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.0))
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .child("¿Quisiste decir")
+                            .child(
+                                div()
+                                    .flex()
+                                    .child(
+                                        div()
+                                            .font_family(self.config.font.family.clone())
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(ui.accent_fg))
+                                            .child(fix),
+                                    )
+                                    .child("?"),
+                            )
+                            .child(crate::workspace::kbd("⌥⇥"))
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.editor.apply_fix();
+                                v.editor_touched();
+                                cx.notify();
+                            })),
+                    )
+                }),
+        )
+    }
+
     /// «→ aceptar · siguiente paso del proyecto» next to an empty prompt
     /// that shows a grey hint.
     pub(super) fn next_hint_view(&self) -> Option<gpui::Div> {
@@ -1055,6 +1198,26 @@ impl TerminalView {
                 .child(format!("aceptar · {source}")),
         )
     }
+}
+
+/// The ✕ of a card.
+fn close_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+    let ui = theme().ui;
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(22.0))
+        .rounded(px(theme().radii.icon))
+        .cursor_pointer()
+        .text_size(px(12.0))
+        .text_color(rgb(ui.text_muted))
+        .hover(|s| s.bg(rgb(ui.bg_raised)).text_color(rgb(ui.text_primary)))
+        .child("✕")
 }
 
 fn button_primary(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
