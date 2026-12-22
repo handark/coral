@@ -1,6 +1,7 @@
 //! The window: vertical tabs, each holding a tree of split panes, plus the
 //! status bar.
 
+use coral_i18n::{t, thousands, tn};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -22,7 +23,7 @@ use crate::pane_tree::{Axis, Direction, Node, PaneId};
 use crate::session_store::{SavedTab, SavedWindow};
 use crate::settings::{Section, SettingsEvent, SettingsView};
 use crate::shortcuts::Shortcuts;
-use crate::terminal_view::{TabInfo, TerminalEvent, TerminalView, group_thousands, short_duration};
+use crate::terminal_view::{TabInfo, TerminalEvent, TerminalView, short_duration};
 use crate::text_field::{FieldEvent, TextField};
 
 /// The theme every part of the window paints with; it can change at any
@@ -119,16 +120,15 @@ impl PaneState {
 /// the ones without focus, which its name and detail don't show.
 fn panes_line(total: usize, others: &[PaneState]) -> String {
     let count = |s| others.iter().filter(|o| **o == s).count();
-    let mut line = format!("{total} paneles");
-    match count(PaneState::Failed) {
-        0 => {}
-        1 => line.push_str(" · otro falló"),
-        n => line.push_str(&format!(" · {n} fallaron")),
+    let mut line = t!("tabs.panes", n = total);
+    let (failed, running) = (count(PaneState::Failed), count(PaneState::Running));
+    if failed > 0 {
+        line.push_str(" · ");
+        line.push_str(&tn!("tabs.others_failed", failed));
     }
-    match count(PaneState::Running) {
-        0 => {}
-        1 => line.push_str(" · otro corre"),
-        n => line.push_str(&format!(" · {n} corren")),
+    if running > 0 {
+        line.push_str(" · ");
+        line.push_str(&tn!("tabs.others_running", running));
     }
     line
 }
@@ -834,7 +834,7 @@ impl Workspace {
         self.active = i;
         self.sidebar = true;
         let field = cx.new(|cx| {
-            let mut f = TextField::new("Nombre de la pestaña", info.title, &title, window, cx);
+            let mut f = TextField::new(t!("tabs.name"), info.title, &title, window, cx);
             f.select_all();
             f
         });
@@ -1130,7 +1130,7 @@ impl Workspace {
                     .divider(
                         ("divider", id),
                         axis,
-                        "Divisor de paneles",
+                        t!("tabs.divider"),
                         move |ws, clicks, _| {
                             if clicks > 1 {
                                 if let Some(t) = ws.tabs.get_mut(ws.active) {
@@ -1207,10 +1207,10 @@ impl Workspace {
             let detail: SharedString = if info.running {
                 match info.running_for.filter(|d| *d >= Duration::from_secs(10)) {
                     Some(d) => format!("{} · {}", info.process, human_duration(d)).into(),
-                    None => format!("{} · corriendo", info.process).into(),
+                    None => t!("tabs.running", process = info.process).into(),
                 }
             } else if let Some(code) = info.last_exit.filter(|c| *c != 0) {
-                format!("falló · código {code}").into()
+                t!("tabs.failed", code = code).into()
             } else if info.remote {
                 format!("ssh · {}", info.subtitle).into()
             } else if let Some(last) = info.last_command.clone().filter(|_| repeated) {
@@ -1233,7 +1233,8 @@ impl Workspace {
                 tip.push_str(&format!(" · {}", info.subtitle));
             }
             if let Some(c) = &info.last_command {
-                tip.push_str(&format!(" · último: {c}"));
+                tip.push_str(" · ");
+                tip.push_str(&t!("tabs.last", command = c));
             }
             let tip = SharedString::from(tip);
             let group: SharedString = format!("tab-{i}").into();
@@ -1273,10 +1274,10 @@ impl Workspace {
                         cx.listener(move |ws, ev: &MouseDownEvent, window, cx| {
                             ws.activate(i, window, cx);
                             let items = vec![
-                                Item::new("Cambiar el nombre…", "⌘⇧R", true, act::RenameTab),
-                                Item::new("Nueva pestaña", "⌘T", true, act::NewTab),
+                                Item::new(t!("action.rename"), "⌘⇧R", true, act::RenameTab),
+                                Item::new(t!("action.new_tab"), "⌘T", true, act::NewTab),
                                 Item::Separator,
-                                Item::new("Cerrar pestaña", "⌘⇧W", true, act::CloseTab),
+                                Item::new(t!("action.close_tab"), "⌘⇧W", true, act::CloseTab),
                             ];
                             ws.open_menu(ev.position, items, window, cx);
                         }),
@@ -1371,7 +1372,7 @@ impl Workspace {
                                 div()
                                     .id(("close-tab", i))
                                     .role(gpui::Role::Button)
-                                    .aria_label("Cerrar pestaña")
+                                    .aria_label(t!("tabs.close"))
                                     .absolute()
                                     .invisible()
                                     .group_hover(group, |s| s.visible())
@@ -1417,14 +1418,14 @@ impl Workspace {
                     .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(ui.text_muted))
-                    .child("Pestañas")
+                    .child(t!("tabs.title"))
                     .child(kbd("⌘T")),
             )
             .child(
                 div()
                     .id("tab-list")
                     .role(gpui::Role::TabList)
-                    .aria_label("Pestañas")
+                    .aria_label(t!("tabs.title"))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -1434,7 +1435,7 @@ impl Workspace {
                 div()
                     .id("new-tab")
                     .role(gpui::Role::Button)
-                    .aria_label("Nueva pestaña")
+                    .aria_label(t!("tabs.new"))
                     .aria_keyshortcuts("Command+T")
                     .flex()
                     .items_center()
@@ -1457,7 +1458,7 @@ impl Workspace {
                             .font_weight(FontWeight::BOLD)
                             .child("+"),
                     )
-                    .child("Nueva pestaña")
+                    .child(t!("tabs.new"))
                     .on_click(cx.listener(|ws, _, window, cx| {
                         let cwd = ws.focused_cwd(cx);
                         ws.add_tab(cwd, window, cx);
@@ -1470,11 +1471,15 @@ impl Workspace {
     fn status_bar(&self, info: &TabInfo, tab: &Tab) -> impl IntoElement {
         let ui = theme().ui;
         let left: SharedString = match (info.searching_lines, &info.selected_block) {
-            (Some(n), _) => format!("Buscando en {} líneas", group_thousands(n)).into(),
+            (Some(n), _) => t!("status.searching", n = thousands(n)).into(),
             (None, Some(b)) => {
-                let mut s = format!("Comando: {}", b.command.lines().next().unwrap_or(""));
+                let mut s = t!(
+                    "status.command",
+                    command = b.command.lines().next().unwrap_or("")
+                );
                 if let Some(code) = b.exit.filter(|c| *c != 0) {
-                    s.push_str(&format!(" · código {code}"));
+                    s.push_str(" · ");
+                    s.push_str(&t!("status.code", code = code));
                 }
                 if let Some(d) = b.duration {
                     s.push_str(&format!(" · {}", short_duration(d)));
@@ -1511,7 +1516,7 @@ impl Workspace {
                 d.child(
                     div()
                         .text_color(rgb(ui.accent_fg))
-                        .child(format!("Panel ampliado · {panes} paneles")),
+                        .child(t!("status.zoomed", n = panes)),
                 )
             })
             .child(div().flex_1())
@@ -1521,11 +1526,11 @@ impl Workspace {
                         .flex()
                         .gap(px(6.0))
                         .child(kbd("↩"))
-                        .child("siguiente")
+                        .child(t!("status.next"))
                         .child(kbd("⇧↩"))
-                        .child("anterior")
+                        .child(t!("status.previous"))
                         .child(kbd("esc"))
-                        .child("cerrar"),
+                        .child(t!("status.close")),
                 )
             })
             .when(block_hints, |d| {
@@ -1534,13 +1539,13 @@ impl Workspace {
                         .flex()
                         .gap(px(6.0))
                         .child(kbd("⌘⇧C"))
-                        .child("copiar salida")
+                        .child(t!("status.copy_output"))
                         .child(kbd("⌘⌥C"))
-                        .child("copiar comando")
+                        .child(t!("status.copy_command"))
                         .child(kbd("⌘F"))
-                        .child("buscar aquí")
+                        .child(t!("status.find_here"))
                         .child(kbd("esc"))
-                        .child("soltar"),
+                        .child(t!("status.deselect")),
                 )
             })
             .when(info.searching_lines.is_none() && !block_hints, |d| {
@@ -1549,7 +1554,7 @@ impl Workspace {
                         .flex()
                         .gap(px(6.0))
                         .child(kbd("⌘⇧P"))
-                        .child("comandos"),
+                        .child(t!("status.commands")),
                 )
             })
             .child("UTF-8")
@@ -1562,25 +1567,25 @@ impl Workspace {
         banner(
             "theme-banner",
             theme().ui.warning,
-            format!("No encuentro el tema «{name}»"),
-            format!("Uso {} mientras tanto. Elige otro con ⌘⌥T.", theme().name),
+            t!("banner.theme", name = name),
+            t!("banner.theme_text", name = theme().name),
         )
     }
 
     fn config_banner(&self, e: &ConfigError, cx: &mut Context<Self>) -> impl IntoElement {
         let using = if self.on_defaults {
-            "Uso la configuración por defecto."
+            t!("banner.on_defaults")
         } else {
-            "Sigo con la configuración anterior."
+            t!("banner.on_previous")
         };
         banner(
             "config-banner",
             theme().ui.danger,
-            "config.toml tiene un error".into(),
+            t!("banner.config").into(),
             format!("{}. {using}", capitalized(&e.message)),
         )
         .child(
-            banner_button("config-open", "Abrir config.toml")
+            banner_button("config-open", t!("banner.open_config"))
                 .on_click(cx.listener(|ws, _, window, cx| ws.open_config(window, cx))),
         )
     }
@@ -1589,16 +1594,16 @@ impl Workspace {
         banner(
             "unsaved-banner",
             theme().ui.warning,
-            "No pude guardar el tema".into(),
-            format!(
-                "Lo verás solo hasta que cierres Coral. No se puede escribir config.toml ({why})."
-            ),
+            t!("banner.unsaved").into(),
+            t!("banner.unsaved_text", why = why),
         )
         .child(
-            banner_button("unsaved-close", "Entendido").on_click(cx.listener(|ws, _, _, cx| {
-                ws.theme_unsaved = None;
-                cx.notify();
-            })),
+            banner_button("unsaved-close", t!("banner.ok")).on_click(cx.listener(
+                |ws, _, _, cx| {
+                    ws.theme_unsaved = None;
+                    cx.notify();
+                },
+            )),
         )
     }
 }
@@ -1862,7 +1867,7 @@ impl Render for Workspace {
                     .divider(
                         "sidebar-divider",
                         Axis::Horizontal,
-                        "Ancho de la barra de pestañas",
+                        t!("tabs.width"),
                         |ws, clicks, _| {
                             if clicks > 1 {
                                 ws.sidebar_width = SIDEBAR_WIDTH;
@@ -1896,6 +1901,7 @@ mod tests {
 
     #[test]
     fn a_tab_tells_what_its_other_panes_do() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         assert_eq!(panes_line(2, &[Done]), "2 paneles");
         assert_eq!(panes_line(2, &[Failed]), "2 paneles · otro falló");
         assert_eq!(

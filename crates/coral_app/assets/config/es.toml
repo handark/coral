@@ -1,0 +1,46 @@
+# Coral: configuración. Los cambios se aplican al guardar.
+
+[general]
+language = "auto"     # auto (el idioma del Mac), es o en
+
+[font]
+family = "Menlo"      # cualquier fuente monoespaciada instalada
+size = 13
+line_height = 1.3
+
+[window]
+opacity = 0.94        # 0.3 a 1.0
+blur = true
+padding = 12
+sidebar = true
+recent_folders = true # las últimas carpetas en cada pestaña nueva
+
+[cursor]
+shape = "block"       # block, bar o underline
+blink = false
+
+[terminal]
+scrollback = 10000    # líneas
+shell = ""            # vacío: tu $SHELL
+copy_on_select = false
+option_as_meta = false  # true: Option envía Meta (ESC) en vez de @ # | [ ] { }
+shell_integration = true  # bloques, código de salida y carpeta (no toca tus dotfiles)
+editor = true             # editor propio en el prompt: colores, Tab, sugerencias y Ctrl+R
+ssh_integration = true    # bloques y editor también dentro de `ssh` (no instala nada en el servidor)
+
+[theme]
+name = "Coral Dark"   # ⌘⌥T elige con vista previa; vale cualquier tema de Ghostty o Warp
+# Claro u oscuro según macOS (en vez de name):
+# light = "Coral Light"
+# dark = "Coral Dark"
+
+[ai]
+enabled = true
+provider = "anthropic"  # anthropic, openai, gemini, openai-compatible u ollama
+fast_model = ""         # vacío: el habitual del proveedor (# pregunta y proyectos)
+smart_model = ""        # vacío: el habitual del proveedor (Explicar errores)
+monthly_limit_usd = 5.0
+confirm_send = true     # enseña lo que se envía antes de cada pregunta
+# OpenRouter, Groq, LM Studio y otros: provider = "openai-compatible" y su dirección
+# base_url = "https://openrouter.ai/api/v1"
+# Ollama usa el primer modelo instalado si no eliges ninguno; nada sale de tu Mac.

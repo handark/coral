@@ -43,7 +43,7 @@ pub fn next_command(history: &[Past], last: &str, cwd: Option<&str>) -> Option<S
 
 const NAV_VERBS: &[&str] = &[
     "ve", "vé", "ir", "vamos", "voy", "llévame", "llevame", "lleva", "abre", "entra", "cambia",
-    "salta", "muévete", "muevete", "cd", "go", "jump",
+    "salta", "muévete", "muevete", "cd", "go", "jump", "take", "open", "enter", "switch", "move",
 ];
 
 const STOP: &[&str] = &[
@@ -74,6 +74,16 @@ const STOP: &[&str] = &[
     "donde",
     "está",
     "esta",
+    "me",
+    "in",
+    "into",
+    "of",
+    "repository",
+    "directory",
+    "project",
+    "please",
+    "where",
+    "is",
 ];
 
 /// The words of a «# ve al repo de X» request, or `None` if it is not one.
@@ -213,6 +223,11 @@ mod tests {
         );
         assert_eq!(nav_keywords("# busca los ficheros .log"), None);
         assert_eq!(nav_keywords("# ve a la carpeta"), None);
+        assert_eq!(
+            nav_keywords("# take me to the enviared repository"),
+            Some(vec!["enviared".to_owned()])
+        );
+        assert_eq!(nav_keywords("# find the .log files"), None);
     }
 
     #[test]

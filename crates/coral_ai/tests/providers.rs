@@ -215,6 +215,7 @@ fn ollama_closed_says_how_to_open_it() {
 
 #[test]
 fn compatible_without_an_address_asks_for_one() {
+    coral_i18n::set_for_thread(coral_i18n::Lang::Es);
     setup_env();
     let e = coral_ai::command_for(
         &settings(Provider::Compatible, "", "m"),

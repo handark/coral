@@ -2,7 +2,8 @@
 //! config.toml that can be edited by hand. Every change applies at once.
 
 use coral_ai::{KeySource, Provider, Tier};
-use coral_config::{Config, CursorShape, toml_string};
+use coral_config::{Config, CursorShape, Language, toml_string};
+use coral_i18n::{Lang, t};
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     KeyDownEvent, ScrollHandle, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
@@ -48,12 +49,14 @@ const FONTS: &[&str] = &[
     "JetBrainsMono Nerd Font",
 ];
 
+/// Provider, its value in config.toml and its name; the last one has a word
+/// from the catalog instead.
 const PROVIDERS: &[(Provider, &str, &str)] = &[
     (Provider::Anthropic, "anthropic", "Claude"),
     (Provider::OpenAi, "openai", "OpenAI"),
     (Provider::Gemini, "gemini", "Gemini"),
     (Provider::Ollama, "ollama", "Ollama"),
-    (Provider::Compatible, "openai-compatible", "Otro"),
+    (Provider::Compatible, "openai-compatible", ""),
 ];
 
 /// Writes one option to config.toml and returns the config that results.
@@ -61,18 +64,13 @@ const PROVIDERS: &[(Provider, &str, &str)] = &[
 pub fn write(changes: &[(&str, &str, String)]) -> Result<Config, String> {
     let path = crate::ensure_config_file();
     let mut text =
-        std::fs::read_to_string(&path).map_err(|e| format!("No puedo leer config.toml: {e}"))?;
-    Config::parse(&text).map_err(|e| {
-        format!("config.toml tiene un error ({e}). Corrígelo antes de cambiar nada.")
-    })?;
+        std::fs::read_to_string(&path).map_err(|e| t!("settings.read_error", error = e))?;
+    Config::parse(&text).map_err(|e| t!("settings.broken", error = e))?;
     for (section, key, value) in changes {
         text = coral_config::set_key(&text, section, key, value);
     }
-    let config = Config::parse(&text).map_err(|_| {
-        "No puedo cambiar esta opción tal como está escrita en config.toml: hazlo a mano."
-            .to_owned()
-    })?;
-    std::fs::write(&path, text).map_err(|e| format!("No puedo guardar config.toml: {e}"))?;
+    let config = Config::parse(&text).map_err(|_| t!("settings.by_hand").to_owned())?;
+    std::fs::write(&path, text).map_err(|e| t!("settings.write_error", error = e))?;
     Ok(config)
 }
 
@@ -134,21 +132,37 @@ impl SettingsView {
         if !fonts.iter().any(|f| f.as_ref() == config.font.family) {
             fonts.insert(0, config.font.family.clone().into());
         }
-        let key = cx.new(|cx| TextField::new("Clave", "Pega tu clave", "", window, cx).secret());
+        let key = cx.new(|cx| {
+            TextField::new(
+                t!("settings.key"),
+                t!("settings.key_placeholder"),
+                "",
+                window,
+                cx,
+            )
+            .secret()
+        });
         let base_url = cx.new(|cx| {
             TextField::new(
-                "Dirección del servidor",
+                t!("settings.server"),
                 "https://openrouter.ai/api/v1",
                 &config.ai.base_url,
                 window,
                 cx,
             )
         });
-        let fast_model =
-            cx.new(|cx| TextField::new("Modelo rápido", "", &config.ai.fast_model, window, cx));
+        let fast_model = cx.new(|cx| {
+            TextField::new(
+                t!("settings.fast_model"),
+                "",
+                &config.ai.fast_model,
+                window,
+                cx,
+            )
+        });
         let smart_model = cx.new(|cx| {
             TextField::new(
-                "Modelo para errores",
+                t!("settings.smart_model"),
                 "",
                 &config.ai.smart_model,
                 window,
@@ -157,8 +171,8 @@ impl SettingsView {
         });
         let folder = cx.new(|cx| {
             TextField::new(
-                "Carpeta que no se envía",
-                "~/trabajo/cliente",
+                t!("settings.folder"),
+                t!("settings.folder_example"),
                 "",
                 window,
                 cx,
@@ -181,6 +195,7 @@ impl SettingsView {
             ),
             cx.observe_global::<CurrentConfig>(|s, cx| {
                 s.config = (*cx.global::<CurrentConfig>().0).clone();
+                s.name_fields(cx);
                 cx.notify();
             }),
         ];
@@ -291,15 +306,31 @@ impl SettingsView {
         }
     }
 
-    fn provider_changed(&mut self, cx: &mut Context<Self>) {
+    /// The names and hints of the fields, in the language in use.
+    fn name_fields(&mut self, cx: &mut Context<Self>) {
         let p = self.provider();
+        for (field, label) in [
+            (&self.key, t!("settings.key")),
+            (&self.base_url, t!("settings.server")),
+            (&self.fast_model, t!("settings.fast_model")),
+            (&self.smart_model, t!("settings.smart_model")),
+            (&self.folder, t!("settings.folder")),
+        ] {
+            field.update(cx, |f, _| f.set_label(label));
+        }
+        for (field, hint) in [
+            (&self.key, t!("settings.key_placeholder")),
+            (&self.folder, t!("settings.folder_example")),
+        ] {
+            field.update(cx, |f, _| f.set_placeholder(hint));
+        }
         for (field, tier) in [
             (&self.fast_model, Tier::Fast),
             (&self.smart_model, Tier::Smart),
         ] {
             let usual = match p.default_model(tier) {
-                "" if p == Provider::Ollama => "El primero instalado",
-                "" => "Nombre del modelo",
+                "" if p == Provider::Ollama => t!("settings.first_installed"),
+                "" => t!("settings.model_name"),
                 m => m,
             };
             field.update(cx, |f, cx| {
@@ -307,6 +338,10 @@ impl SettingsView {
                 cx.notify();
             });
         }
+    }
+
+    fn provider_changed(&mut self, cx: &mut Context<Self>) {
+        self.name_fields(cx);
         self.key.update(cx, |f, cx| f.set_text("", cx));
         self.key_note = None;
         self.key_source = None;
@@ -356,7 +391,7 @@ impl SettingsView {
             t => t.to_owned(),
         };
         if !text.starts_with('/') && !text.starts_with("~/") {
-            self.error = Some("Escribe la carpeta entera, desde / o desde ~/".into());
+            self.error = Some(t!("settings.whole_folder").into());
             cx.notify();
             return;
         }
@@ -449,10 +484,19 @@ impl SettingsView {
     ) -> Div {
         let ui = theme().ui;
         let button = |id: &'static str, mark: &'static str, to: Option<f64>| {
-            let name = if id == "less" { "Bajar" } else { "Subir" };
+            let name = if id == "less" {
+                t!("settings.lower")
+            } else {
+                t!("settings.raise")
+            };
             control(
                 SharedString::from(format!("{key}-{id}")),
-                format!("{name}: {label}, ahora {shown}"),
+                t!(
+                    "settings.stepper",
+                    action = name,
+                    label = label,
+                    value = shown
+                ),
             )
             .size(px(24.0))
             .rounded(px(theme().radii.icon))
@@ -524,7 +568,11 @@ impl SettingsView {
         let c = &self.config;
         let ui = theme().ui;
         let theme_name = if c.theme.follows_system() {
-            format!("{} de día, {} de noche", c.theme.light, c.theme.dark)
+            t!(
+                "settings.theme_both",
+                light = c.theme.light,
+                dark = c.theme.dark
+            )
         } else {
             theme().name.to_owned()
         };
@@ -547,9 +595,13 @@ impl SettingsView {
         }
         let mut cursors = seg();
         for (shape, value, label) in [
-            (CursorShape::Block, "block", "Bloque"),
-            (CursorShape::Bar, "bar", "Barra"),
-            (CursorShape::Underline, "underline", "Subrayado"),
+            (CursorShape::Block, "block", t!("settings.block")),
+            (CursorShape::Bar, "bar", t!("settings.bar")),
+            (
+                CursorShape::Underline,
+                "underline",
+                t!("settings.underline"),
+            ),
         ] {
             cursors = cursors.child(self.choice(
                 value,
@@ -559,50 +611,71 @@ impl SettingsView {
                 cx,
             ));
         }
+        let mut languages = seg();
+        for (each, value, label) in [
+            (Language::Auto, "auto", t!("settings.language_auto")),
+            (Language::Es, "es", Lang::Es.name()),
+            (Language::En, "en", Lang::En.name()),
+        ] {
+            languages = languages.child(self.choice(
+                format!("language-{value}"),
+                label,
+                c.general.language == each,
+                move |s, cx| s.set("general", "language", toml_string(value), cx),
+                cx,
+            ));
+        }
         vec![
             group([
                 row(
-                    "Tema",
+                    t!("settings.language"),
+                    t!("settings.language_help"),
+                    languages,
+                ),
+                row(
+                    t!("settings.theme"),
                     "",
                     div()
                         .flex()
                         .items_center()
                         .gap(px(10.0))
                         .child(div().text_color(rgb(ui.text_body)).child(theme_name))
-                        .child(button("pick-theme", "Cambiar…").on_click(cx.listener(
-                            |_, _, _, cx| {
-                                cx.emit(SettingsEvent::PickTheme);
-                            },
-                        ))),
+                        .child(
+                            button("pick-theme", t!("settings.change")).on_click(cx.listener(
+                                |_, _, _, cx| {
+                                    cx.emit(SettingsEvent::PickTheme);
+                                },
+                            )),
+                        ),
                 ),
                 self.stepper(
-                    "Opacidad de la ventana",
-                    "Por debajo de 100 % se ve lo que hay detrás",
-                    format!("{:.0} %", opacity * 100.0),
+                    t!("settings.opacity"),
+                    t!("settings.opacity_help"),
+                    coral_i18n::percent(&format!("{:.0}", opacity * 100.0)),
                     steps(opacity, 0.05, 0.3, 1.0),
                     "window",
                     "opacity",
                     cx,
                 ),
                 self.toggle(
-                    "Desenfocar el fondo",
-                    "Solo se nota con la ventana transparente",
+                    t!("settings.blur"),
+                    t!("settings.blur_help"),
                     c.window.blur,
                     "window",
                     "blur",
                     cx,
                 ),
                 self.toggle(
-                    "Barra de pestañas",
-                    "También con ⌘\\",
+                    t!("settings.sidebar"),
+                    t!("settings.sidebar_help"),
                     c.window.sidebar,
                     "window",
                     "sidebar",
                     cx,
                 ),
                 self.toggle(
-                    "Carpetas recientes",
-                    "En cada pestaña nueva, hasta el primer comando",
+                    t!("settings.recent"),
+                    t!("settings.recent_help"),
                     c.window.recent_folders,
                     "window",
                     "recent_folders",
@@ -610,9 +683,9 @@ impl SettingsView {
                 ),
             ]),
             group([
-                stacked("Fuente", "", fonts),
+                stacked(t!("settings.font"), "", fonts),
                 self.stepper(
-                    "Tamaño del texto",
+                    t!("settings.size"),
                     "",
                     format!("{} pt", short(size)),
                     steps(size, 1.0, 6.0, 72.0),
@@ -621,7 +694,7 @@ impl SettingsView {
                     cx,
                 ),
                 self.stepper(
-                    "Altura de línea",
+                    t!("settings.line_height"),
                     "",
                     short(line),
                     steps(line, 0.1, 0.8, 3.0),
@@ -630,8 +703,8 @@ impl SettingsView {
                     cx,
                 ),
                 self.stepper(
-                    "Margen",
-                    "Espacio alrededor del texto",
+                    t!("settings.padding"),
+                    t!("settings.padding_help"),
                     format!("{} pt", short(pad)),
                     steps(pad, 2.0, 0.0, 80.0),
                     "window",
@@ -640,8 +713,15 @@ impl SettingsView {
                 ),
             ]),
             group([
-                row("Cursor", "", cursors),
-                self.toggle("Parpadeo", "", c.cursor.blink, "cursor", "blink", cx),
+                row(t!("settings.cursor"), "", cursors),
+                self.toggle(
+                    t!("settings.blink"),
+                    "",
+                    c.cursor.blink,
+                    "cursor",
+                    "blink",
+                    cx,
+                ),
             ]),
         ]
     }
@@ -652,7 +732,7 @@ impl SettingsView {
         for n in [1_000usize, 10_000, 50_000, 100_000] {
             lines = lines.child(self.choice(
                 format!("lines-{n}"),
-                crate::terminal_view::group_thousands(n),
+                coral_i18n::thousands(n),
                 t.scrollback == n,
                 move |s, cx| s.set("terminal", "scrollback", n.to_string(), cx),
                 cx,
@@ -661,24 +741,24 @@ impl SettingsView {
         vec![
             group([
                 self.toggle(
-                    "Integración con la shell",
-                    "Separa los comandos y sabe cuáles fallan. No toca tus archivos",
+                    t!("settings.integration"),
+                    t!("settings.integration_help"),
                     t.shell_integration,
                     "terminal",
                     "shell_integration",
                     cx,
                 ),
                 self.toggle(
-                    "Editor de Coral",
-                    "Colores, sugerencias y menú con ⇥ al escribir",
+                    t!("settings.coral_editor"),
+                    t!("settings.coral_editor_help"),
                     t.editor,
                     "terminal",
                     "editor",
                     cx,
                 ),
                 self.toggle(
-                    "También por ssh",
-                    "Sin instalar nada en el servidor",
+                    t!("settings.ssh"),
+                    t!("settings.ssh_help"),
                     t.ssh_integration,
                     "terminal",
                     "ssh_integration",
@@ -687,7 +767,7 @@ impl SettingsView {
             ]),
             group([
                 self.toggle(
-                    "Copiar al seleccionar",
+                    t!("settings.copy_select"),
                     "",
                     t.copy_on_select,
                     "terminal",
@@ -695,14 +775,18 @@ impl SettingsView {
                     cx,
                 ),
                 self.toggle(
-                    "Option como Meta",
-                    "Déjalo apagado si escribes @ # [ ] con Option",
+                    t!("settings.meta"),
+                    t!("settings.meta_help"),
                     t.option_as_meta,
                     "terminal",
                     "option_as_meta",
                     cx,
                 ),
-                row("Líneas que se guardan", "Para pestañas nuevas", lines),
+                row(
+                    t!("settings.scrollback"),
+                    t!("settings.scrollback_help"),
+                    lines,
+                ),
             ]),
         ]
     }
@@ -715,16 +799,24 @@ impl SettingsView {
         for (each, name, label) in PROVIDERS {
             providers = providers.child(self.choice(
                 *name,
-                *label,
+                if *each == Provider::Compatible {
+                    t!("settings.other")
+                } else {
+                    label
+                },
                 *each == p,
                 move |s, cx| s.set_provider(name, cx),
                 cx,
             ));
         }
-        let mut connection = vec![stacked("Quién responde", provider_help(p), providers)];
+        let mut connection = vec![stacked(
+            t!("settings.provider"),
+            provider_help(p),
+            providers,
+        )];
         if p == Provider::Compatible || !a.base_url.is_empty() {
             connection.push(stacked(
-                "Dirección del servidor",
+                t!("settings.server"),
                 "",
                 field_box(&self.base_url),
             ));
@@ -733,12 +825,12 @@ impl SettingsView {
             connection.push(self.key_row(p, cx));
         }
         connection.push(stacked(
-            "Modelo para preguntas",
-            "Vacío usa el que aparece en gris",
+            t!("settings.model_ask"),
+            t!("settings.model_ask_help"),
             field_box(&self.fast_model),
         ));
         connection.push(stacked(
-            "Modelo para explicar errores",
+            t!("settings.model_explain"),
             "",
             field_box(&self.smart_model),
         ));
@@ -756,7 +848,7 @@ impl SettingsView {
                     .child(
                         control(
                             SharedString::from(format!("folder-{i}")),
-                            format!("Quitar {f}"),
+                            t!("settings.remove", folder = f),
                         )
                         .px(px(6.0))
                         .rounded(px(theme().radii.icon))
@@ -783,14 +875,14 @@ impl SettingsView {
                 .gap(px(8.0))
                 .child(field_box(&self.folder))
                 .child(
-                    button("add-folder", "Añadir")
+                    button("add-folder", t!("settings.add"))
                         .on_click(cx.listener(|s, _, _, cx| s.add_folder(cx))),
                 ),
         );
         vec![
             group([self.toggle(
-                "Usar la IA",
-                "Preguntar con # y explicar errores",
+                t!("settings.use_ai"),
+                t!("settings.use_ai_help"),
                 a.enabled,
                 "ai",
                 "enabled",
@@ -799,34 +891,34 @@ impl SettingsView {
             group(connection),
             group([
                 self.toggle(
-                    "Enseñarme lo que se envía",
-                    "Antes de cada pregunta. Lo que va a este Mac no se pregunta",
+                    t!("settings.show_sent"),
+                    t!("settings.show_sent_help"),
                     a.confirm_send,
                     "ai",
                     "confirm_send",
                     cx,
                 ),
-                stacked("Carpetas que nunca se envían", "", folders),
+                stacked(t!("settings.excluded"), "", folders),
                 self.stepper(
-                    "Límite al mes",
-                    "Al llegar, la IA se detiene hasta el mes siguiente",
-                    format!("{} $", short(limit)),
+                    t!("settings.limit"),
+                    t!("settings.limit_help"),
+                    coral_i18n::dollars(&plain(limit)),
                     steps(limit, 1.0, 0.0, 500.0),
                     "ai",
                     "monthly_limit_usd",
                     cx,
                 ),
                 row(
-                    "Gastado este mes",
-                    "Calculado por Coral",
+                    t!("settings.spent"),
+                    t!("settings.spent_help"),
                     div()
                         .text_color(rgb(ui.text_primary))
                         .child(coral_ai::usd(coral_ai::usage::this_month())),
                 ),
             ]),
             group([self.toggle(
-                "Cómo arrancar un proyecto",
-                "Una tarjeta al entrar en una carpeta nueva. No usa la IA",
+                t!("settings.project"),
+                t!("settings.project_help"),
                 a.project_card,
                 "ai",
                 "project_card",
@@ -839,21 +931,16 @@ impl SettingsView {
         let ui = theme().ui;
         let (text, color): (String, _) = match (&self.key_note, self.key_source) {
             (Some(Err(e)), _) => (e.clone(), ui.danger),
-            (_, None) => ("Buscando la clave…".into(), ui.text_muted),
-            (_, Some(KeySource::Variable(v))) => (
-                format!("Conectado con la variable {v}, que manda sobre el llavero"),
-                ui.success_bright,
-            ),
-            (Some(Ok(())), _) => ("Clave guardada en el llavero".into(), ui.success_bright),
-            (_, Some(KeySource::Keychain)) => (
-                "Conectado: la clave está en el llavero de macOS".into(),
-                ui.success_bright,
-            ),
-            (_, Some(KeySource::Missing)) if p.needs_key() => ("Falta la clave".into(), ui.warning),
-            (_, Some(KeySource::Missing)) => (
-                "Sin clave. Algunos servidores no la piden".into(),
-                ui.text_muted,
-            ),
+            (_, None) => (t!("settings.key_looking").into(), ui.text_muted),
+            (_, Some(KeySource::Variable(v))) => {
+                (t!("settings.key_variable", name = v), ui.success_bright)
+            }
+            (Some(Ok(())), _) => (t!("settings.key_saved").into(), ui.success_bright),
+            (_, Some(KeySource::Keychain)) => (t!("settings.key_found").into(), ui.success_bright),
+            (_, Some(KeySource::Missing)) if p.needs_key() => {
+                (t!("settings.key_missing").into(), ui.warning)
+            }
+            (_, Some(KeySource::Missing)) => (t!("settings.key_optional").into(), ui.text_muted),
         };
         let mut line = div()
             .flex()
@@ -861,25 +948,25 @@ impl SettingsView {
             .gap(px(8.0))
             .child(field_box(&self.key))
             .child(
-                button("save-key", "Guardar").on_click(cx.listener(|s, _, _, cx| {
+                button("save-key", t!("settings.save")).on_click(cx.listener(|s, _, _, cx| {
                     s.save_key(cx);
                 })),
             );
         if p.needs_key() {
             line = line.child(
-                control("make-key", "Crear una clave en la web")
+                control("make-key", t!("settings.make_key"))
                     .role(gpui::Role::Link)
                     .flex_none()
                     .rounded(px(theme().radii.icon))
                     .text_color(rgb(ui.accent_fg))
                     .hover(|s| s.underline())
-                    .child("Crear una clave ↗")
+                    .child(t!("settings.make_key_link"))
                     .on_click(move |_, _, cx| cx.open_url(&format!("https://{}", p.key_url()))),
             );
         }
         stacked(
-            "Clave",
-            "Se guarda en el llavero de macOS, no en config.toml",
+            t!("settings.key"),
+            t!("settings.key_help"),
             div()
                 .w_full()
                 .flex()
@@ -898,8 +985,8 @@ impl SettingsView {
 
 fn provider_help(p: Provider) -> &'static str {
     match p {
-        Provider::Ollama => "Modelos en este Mac: gratis y sin enviar nada fuera",
-        Provider::Compatible => "OpenRouter, Groq, LM Studio y otros que hablan como OpenAI",
+        Provider::Ollama => t!("settings.ollama_help"),
+        Provider::Compatible => t!("settings.compatible_help"),
         _ => "",
     }
 }
@@ -915,7 +1002,12 @@ fn steps(v: f64, by: f64, min: f64, max: f64) -> (Option<f64>, Option<f64>) {
 
 /// 13, 1,3.
 fn short(v: f64) -> String {
-    format!("{}", (v * 100.0).round() / 100.0).replace('.', ",")
+    coral_i18n::decimal(&plain(v))
+}
+
+/// 13, 1.3.
+fn plain(v: f64) -> String {
+    format!("{}", (v * 100.0).round() / 100.0)
 }
 
 /// Anything the keyboard can reach: a ring when it does.
@@ -1033,9 +1125,9 @@ impl Render for SettingsView {
         let ui = theme().ui;
         let r = theme().radii;
         let (title, body) = match self.section {
-            Section::Look => ("Apariencia", self.look(cx)),
-            Section::Editor => ("Editor y terminal", self.editor(cx)),
-            Section::Ai => ("IA", self.ai(cx)),
+            Section::Look => (t!("settings.look"), self.look(cx)),
+            Section::Editor => (t!("settings.editor"), self.editor(cx)),
+            Section::Ai => (t!("settings.ai"), self.ai(cx)),
         };
         let room = window.viewport_size();
         let mut nav = div()
@@ -1048,9 +1140,9 @@ impl Render for SettingsView {
             .border_r_1()
             .border_color(rgb(ui.border_subtle));
         for (section, id, label) in [
-            (Section::Look, "nav-look", "Apariencia"),
-            (Section::Editor, "nav-editor", "Editor y terminal"),
-            (Section::Ai, "nav-ai", "IA"),
+            (Section::Look, "nav-look", t!("settings.look")),
+            (Section::Editor, "nav-editor", t!("settings.editor")),
+            (Section::Ai, "nav-ai", t!("settings.ai")),
         ] {
             let on = section == self.section;
             nav = nav.child(
@@ -1087,7 +1179,7 @@ impl Render for SettingsView {
                 div()
                     .id("settings")
                     .role(gpui::Role::Dialog)
-                    .aria_label("Ajustes")
+                    .aria_label(t!("settings.name"))
                     .track_focus(&self.focus)
                     .tab_group()
                     .on_key_down(cx.listener(Self::on_key))
@@ -1161,21 +1253,25 @@ impl Render for SettingsView {
                                     .id("settings-note")
                                     .min_w_0()
                                     .text_color(rgb(ui.text_muted))
-                                    .child("Los cambios se aplican al momento"),
+                                    .child(t!("settings.instant")),
                             })
                             .child(
                                 div()
                                     .flex()
                                     .flex_none()
                                     .gap(px(8.0))
-                                    .child(button("open-file", "Abrir config.toml").on_click(
+                                    .child(button("open-file", t!("settings.open_file")).on_click(
                                         cx.listener(|_, _, _, cx| {
                                             cx.emit(SettingsEvent::OpenFile);
                                         }),
                                     ))
-                                    .child(button("settings-close", "Cerrar").on_click(
-                                        cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close)),
-                                    )),
+                                    .child(
+                                        button("settings-close", t!("settings.close")).on_click(
+                                            cx.listener(|_, _, _, cx| {
+                                                cx.emit(SettingsEvent::Close)
+                                            }),
+                                        ),
+                                    ),
                             ),
                     ),
             )
@@ -1188,6 +1284,7 @@ mod tests {
 
     #[test]
     fn numbers_are_valid_toml_and_read_well() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         assert_eq!(number(f64::from(1.3f32) + 0.1), "1.4");
         assert_eq!(number(14.0), "14.0");
         assert_eq!(short(f64::from(1.3f32)), "1,3");

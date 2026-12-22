@@ -2,6 +2,7 @@
 //! and the themes Ghostty and Warp have on this Mac. Files are only read
 //! when a theme is picked; each one is loaded once and kept.
 
+use coral_i18n::t;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
@@ -33,7 +34,7 @@ impl Source {
     pub fn label(self) -> &'static str {
         match self {
             Source::BuiltIn => "Coral",
-            Source::User => "tuyo",
+            Source::User => t!("themes.yours"),
             Source::Ghostty => "Ghostty",
             Source::Warp => "Warp",
         }

@@ -1,5 +1,6 @@
 //! One terminal pane: header, grid, find bar. Owns its shell session.
 
+use coral_i18n::{t, thousands, tn};
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -159,6 +160,8 @@ pub struct TerminalView {
     session: Rc<Session>,
     /// The theme whose colors the shell has; a new one is sent on render.
     colors_for: &'static Theme,
+    /// The language its longer-lived texts were made in.
+    lang: coral_i18n::Lang,
     snapshot: Option<Rc<GridSnapshot>>,
     focus: FocusHandle,
     config: Rc<Config>,
@@ -235,7 +238,7 @@ impl TerminalView {
         if config.terminal.shell_integration {
             let dir = coral_terminal::shell_integration::default_dir();
             if let Err(e) = coral_terminal::shell_integration::apply(&mut opts, &dir) {
-                eprintln!("coral: sin integración con el shell: {e}");
+                eprintln!("{}", t!("log.integration", error = e));
             }
             if !config.terminal.ssh_integration {
                 opts.env.push(("CORAL_SSH".into(), "0".into()));
@@ -292,6 +295,7 @@ impl TerminalView {
         Self {
             session: Rc::new(session),
             colors_for: theme(),
+            lang: coral_i18n::current(),
             snapshot: None,
             focus,
             config,
@@ -338,6 +342,10 @@ impl TerminalView {
             self.font_size = config.font.size;
         }
         self.config = config;
+        if self.lang != coral_i18n::current() {
+            self.lang = coral_i18n::current();
+            self.assist.translate();
+        }
         cx.notify();
     }
 
@@ -568,39 +576,44 @@ impl TerminalView {
         // The commands below act on the selected block: make it this one.
         self.selected_block = block.as_ref().map(|b| b.id);
         let mut items = vec![
-            Item::new("Copiar", "⌘C", selection, act::Copy),
-            Item::new("Pegar", "⌘V", true, act::Paste),
-            Item::new("Seleccionar todo", "⌘A", true, act::SelectAll),
+            Item::new(t!("action.copy"), "⌘C", selection, act::Copy),
+            Item::new(t!("action.paste"), "⌘V", true, act::Paste),
+            Item::new(t!("action.select_all"), "⌘A", true, act::SelectAll),
             Item::Separator,
         ];
         if let Some(b) = &block {
             items.extend([
-                Item::new("Copiar la salida", "⌘⇧C", true, act::CopyBlockOutput),
-                Item::new("Copiar el comando", "⌘⌥C", true, act::CopyBlockCommand),
+                Item::new(t!("action.copy_output"), "⌘⇧C", true, act::CopyBlockOutput),
                 Item::new(
-                    "Repetir el comando",
-                    "⌘⌥R",
-                    self.at_prompt(),
-                    act::RerunBlock,
+                    t!("action.copy_command"),
+                    "⌘⌥C",
+                    true,
+                    act::CopyBlockCommand,
                 ),
+                Item::new(t!("action.rerun"), "⌘⌥R", self.at_prompt(), act::RerunBlock),
             ]);
             if b.failed() {
                 items.push(Item::new(
-                    "Explicar el error con IA",
+                    t!("action.explain"),
                     "⌘⌥E",
                     editing,
                     act::ExplainError,
                 ));
             }
-            items.push(Item::new("Buscar en este comando…", "⌘F", true, act::Find));
+            items.push(Item::new(
+                t!("action.find_in_command"),
+                "⌘F",
+                true,
+                act::Find,
+            ));
         } else {
-            items.push(Item::new("Buscar…", "⌘F", true, act::Find));
+            items.push(Item::new(t!("menu.find"), "⌘F", true, act::Find));
         }
         items.extend([
             Item::Separator,
-            Item::new("Dividir a la derecha", "⌘D", true, act::SplitRight),
-            Item::new("Dividir hacia abajo", "⌘⇧D", true, act::SplitDown),
-            Item::new("Cerrar panel", "⌘W", true, act::ClosePane),
+            Item::new(t!("action.split_right"), "⌘D", true, act::SplitRight),
+            Item::new(t!("action.split_down"), "⌘⇧D", true, act::SplitDown),
+            Item::new(t!("action.close_pane"), "⌘W", true, act::ClosePane),
         ]);
         items
     }
@@ -1522,7 +1535,7 @@ impl TerminalView {
         };
         let mut status = String::new();
         if let Some(code) = b.exit.filter(|c| *c != 0) {
-            status.push_str(&format!("código {code}"));
+            status.push_str(&t!("status.code", code = code));
         }
         if let Some(d) = b.duration {
             if !status.is_empty() {
@@ -1551,7 +1564,11 @@ impl TerminalView {
         let (b1, b2, b3, b4) = (b.clone(), b.clone(), b.clone(), b.clone());
         let failed = b.failed() && self.editing();
         let at_prompt = self.at_prompt();
-        let spoken = format!("«{}», {status}", b.command.lines().next().unwrap_or(""));
+        let spoken = t!(
+            "terminal.quoted",
+            command = b.command.lines().next().unwrap_or(""),
+            status = status
+        );
         Some(
             div()
                 .id("block-bar")
@@ -1589,21 +1606,21 @@ impl TerminalView {
                 )
                 .child(div().w(px(1.0)).h(px(14.0)).bg(rgb(ui.track)))
                 .child(
-                    button("blk-copy-cmd", "Copiar comando").on_click(cx.listener(
+                    button("blk-copy-cmd", t!("block.copy_command")).on_click(cx.listener(
                         move |_, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(b1.command.clone()));
                         },
                     )),
                 )
                 .child(
-                    button("blk-copy-out", "Copiar salida").on_click(cx.listener(
+                    button("blk-copy-out", t!("block.copy_output")).on_click(cx.listener(
                         move |v, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(v.block_output(&b2)));
                         },
                     )),
                 )
                 .when(at_prompt, |d| {
-                    d.child(button("blk-rerun", "Repetir").on_click(cx.listener(
+                    d.child(button("blk-rerun", t!("block.rerun")).on_click(cx.listener(
                         move |v, _, _, cx| {
                             v.rerun_block(&b3);
                             cx.notify();
@@ -1612,7 +1629,7 @@ impl TerminalView {
                 })
                 .when(failed, |d| {
                     d.child(
-                        button("blk-explain", "✦ Explicar")
+                        button("blk-explain", t!("block.explain"))
                             .text_color(rgb(ui.accent_fg))
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.explain_block(&b4, cx);
@@ -1791,20 +1808,23 @@ impl TerminalView {
             .text_size(px(11.0))
             .text_color(rgb(ui.text_muted))
             .child(format!(
-                "{} de {}{}",
-                menu.selected + 1,
-                items.len(),
+                "{}{}",
+                t!(
+                    "completions.position",
+                    i = menu.selected + 1,
+                    total = items.len()
+                ),
                 selected_detail
                     .map(|d| format!(" · {d}"))
                     .unwrap_or_default()
             ))
             .child(div().flex_1())
-            .child("⇥ siguiente · ↩ elegir · esc cerrar");
+            .child(t!("completions.keys"));
         Some(
             div()
                 .id("completions")
                 .role(gpui::Role::ListBox)
-                .aria_label("Sugerencias")
+                .aria_label(t!("completions.name"))
                 .absolute()
                 .top(top)
                 .left(left)
@@ -1863,11 +1883,11 @@ impl TerminalView {
                     .text_size(px(13.0))
                     .text_color(rgb(ui.text_muted))
                     .child(if list.is_empty() && p.here_only {
-                        "Todavía no has ejecutado comandos en esta carpeta. Pulsa ⇥ para buscar en todo."
+                        t!("history.empty_here")
                     } else if list.is_empty() {
-                        "El historial está vacío. Los comandos aparecerán aquí cuando los ejecutes."
+                        t!("history.empty")
                     } else {
-                        "Ningún comando coincide."
+                        t!("history.no_match")
                     }),
             );
         }
@@ -1888,7 +1908,7 @@ impl TerminalView {
                 meta.push(tildify(std::path::Path::new(c)));
             }
             if let Some(code) = e.exit.filter(|c| *c != 0) {
-                meta.push(format!("código {code}"));
+                meta.push(t!("status.code", code = code));
             }
             if let Some(ms) = e.duration_ms.filter(|ms| *ms >= 1000) {
                 meta.push(short_duration(Duration::from_millis(ms)));
@@ -1899,7 +1919,8 @@ impl TerminalView {
             }
             let mut spoken = first_line.to_owned();
             if e.exit.is_some_and(|c| c != 0) {
-                spoken.push_str(", falló");
+                spoken.push_str(", ");
+                spoken.push_str(t!("history.failed"));
             }
             for m in &meta {
                 spoken.push_str(", ");
@@ -1992,78 +2013,77 @@ impl TerminalView {
                 .child(label)
         };
         let query: SharedString = if p.query.is_empty() {
-            "Buscar en el historial".into()
+            t!("history.search").into()
         } else {
             p.query.clone().into()
         };
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .h(px(48.0))
-            .px(px(14.0))
-            .border_b_1()
-            .border_color(rgb(ui.track))
-            .child(
-                div()
-                    .text_color(rgb(ui.accent_fg))
-                    .text_size(px(13.0))
-                    .child("⌃R"),
-            )
-            .child(
-                div()
-                    .id("hist-query")
-                    .role(gpui::Role::SearchInput)
-                    .aria_label("Buscar en el historial")
-                    .aria_value(p.query.clone())
-                    .when(p.hits.is_empty(), |d| d.aria_active_descendant())
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .min_w_0()
-                    .font_family(mono)
-                    .text_size(px(14.0))
-                    .child(
-                        div()
-                            .text_color(rgb(if p.query.is_empty() {
-                                ui.text_muted
-                            } else {
-                                ui.text_primary
-                            }))
-                            .child(query),
-                    )
-                    .child(div().w(px(1.5)).h(px(16.0)).bg(rgb(ui.accent))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(2.0))
-                    .p(px(2.0))
-                    .rounded(px(r.toggle))
-                    .bg(rgb(ui.bg_base))
-                    .child(
-                        tab("hist-here", "Esta carpeta", p.here_only).on_click(cx.listener(
-                            |v, _, _, cx| {
+        let header =
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .h(px(48.0))
+                .px(px(14.0))
+                .border_b_1()
+                .border_color(rgb(ui.track))
+                .child(
+                    div()
+                        .text_color(rgb(ui.accent_fg))
+                        .text_size(px(13.0))
+                        .child("⌃R"),
+                )
+                .child(
+                    div()
+                        .id("hist-query")
+                        .role(gpui::Role::SearchInput)
+                        .aria_label(t!("history.search"))
+                        .aria_value(p.query.clone())
+                        .when(p.hits.is_empty(), |d| d.aria_active_descendant())
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .min_w_0()
+                        .font_family(mono)
+                        .text_size(px(14.0))
+                        .child(
+                            div()
+                                .text_color(rgb(if p.query.is_empty() {
+                                    ui.text_muted
+                                } else {
+                                    ui.text_primary
+                                }))
+                                .child(query),
+                        )
+                        .child(div().w(px(1.5)).h(px(16.0)).bg(rgb(ui.accent))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(2.0))
+                        .p(px(2.0))
+                        .rounded(px(r.toggle))
+                        .bg(rgb(ui.bg_base))
+                        .child(tab("hist-here", t!("history.here"), p.here_only).on_click(
+                            cx.listener(|v, _, _, cx| {
                                 if let Some(p) = v.history_panel.as_mut()
                                     && !p.here_only
                                 {
                                     p.toggle_scope();
                                 }
                                 cx.notify();
-                            },
+                            }),
+                        ))
+                        .child(tab("hist-all", t!("history.all"), !p.here_only).on_click(
+                            cx.listener(|v, _, _, cx| {
+                                if let Some(p) = v.history_panel.as_mut()
+                                    && p.here_only
+                                {
+                                    p.toggle_scope();
+                                }
+                                cx.notify();
+                            }),
                         )),
-                    )
-                    .child(tab("hist-all", "Todo", !p.here_only).on_click(cx.listener(
-                        |v, _, _, cx| {
-                            if let Some(p) = v.history_panel.as_mut()
-                                && p.here_only
-                            {
-                                p.toggle_scope();
-                            }
-                            cx.notify();
-                        },
-                    ))),
-            );
+                );
         let footer = div()
             .flex()
             .items_center()
@@ -2074,14 +2094,14 @@ impl TerminalView {
             .border_color(rgb(ui.track))
             .text_size(px(11.0))
             .text_color(rgb(ui.text_muted))
-            .child(format!("{} comandos", group_thousands(list.len())))
+            .child(tn!("history.count", list.len()))
             .child(div().flex_1())
-            .child("↩ editar · ⌘↩ ejecutar · ⇥ cambiar ámbito · esc cerrar");
+            .child(t!("history.keys"));
         Some(
             div()
                 .id("history")
                 .role(gpui::Role::ListBox)
-                .aria_label("Historial")
+                .aria_label(t!("history.name"))
                 .absolute()
                 .top(top)
                 .left(px(16.0))
@@ -2348,8 +2368,8 @@ impl TerminalView {
         let total = f.state.matches.len();
         let count: SharedString = match (f.query.is_empty(), f.state.current) {
             (true, _) => "".into(),
-            (false, Some(i)) => format!("{} de {}", i + 1, total).into(),
-            (false, None) => "Sin resultados".into(),
+            (false, Some(i)) => t!("find.position", i = i + 1, total = total).into(),
+            (false, None) => t!("find.none").into(),
         };
         let button = |id: &'static str, label: &'static str, name: &'static str, on: bool| {
             div()
@@ -2384,7 +2404,7 @@ impl TerminalView {
                 .child(label)
         };
         let query_text: SharedString = if f.query.is_empty() {
-            "Buscar en la salida".into()
+            t!("find.placeholder").into()
         } else {
             f.query.clone().into()
         };
@@ -2400,7 +2420,7 @@ impl TerminalView {
                 .border_color(rgb(ui.track))
                 .text_size(px(12.0))
                 .text_color(rgb(ui.text_muted))
-                .child("Solo en")
+                .child(t!("find.only_in"))
                 .child(
                     div()
                         .flex_1()
@@ -2416,7 +2436,7 @@ impl TerminalView {
                     div()
                         .id("find-widen")
                         .role(gpui::Role::Button)
-                        .aria_label("Buscar en todo")
+                        .aria_label(t!("find.everywhere"))
                         .flex()
                         .gap(px(6.0))
                         .px(px(6.0))
@@ -2424,7 +2444,7 @@ impl TerminalView {
                         .rounded(px(r.icon))
                         .text_color(rgb(ui.accent_fg))
                         .hover(|s| s.bg(rgb(ui.bg_surface)))
-                        .child("Buscar en todo")
+                        .child(t!("find.everywhere"))
                         .child(crate::workspace::kbd("⌘F"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(f) = this.find.as_mut() {
@@ -2438,7 +2458,7 @@ impl TerminalView {
         div()
             .id("find-bar")
             .role(gpui::Role::Search)
-            .aria_label("Buscar en la salida")
+            .aria_label(t!("find.placeholder"))
             .absolute()
             .top(px(10.0))
             .right(px(16.0))
@@ -2463,7 +2483,7 @@ impl TerminalView {
                         div()
                             .id("find-query")
                             .role(gpui::Role::SearchInput)
-                            .aria_label("Texto que buscas")
+                            .aria_label(t!("find.text"))
                             .aria_value(f.query.clone())
                             .aria_active_descendant()
                             .flex_1()
@@ -2497,29 +2517,24 @@ impl TerminalView {
                             .child(count),
                     )
                     .child(
-                        button(
-                            "find-case",
-                            "Aa",
-                            "Distinguir mayúsculas (⌥C)",
-                            f.case_sensitive,
-                        )
-                        .aria_toggled(if f.case_sensitive {
-                            gpui::Toggled::True
-                        } else {
-                            gpui::Toggled::False
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_case(cx))),
+                        button("find-case", "Aa", t!("find.case"), f.case_sensitive)
+                            .aria_toggled(if f.case_sensitive {
+                                gpui::Toggled::True
+                            } else {
+                                gpui::Toggled::False
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_case(cx))),
                     )
                     .child(
-                        button("find-up", "↑", "Anterior (↑)", false)
+                        button("find-up", "↑", t!("find.previous"), false)
                             .on_click(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
                     )
                     .child(
-                        button("find-down", "↓", "Siguiente (↓)", false)
+                        button("find-down", "↓", t!("find.next"), false)
                             .on_click(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
                     )
                     .child(
-                        button("find-close", "✕", "Cerrar la búsqueda (esc)", false)
+                        button("find-close", "✕", t!("find.close"), false)
                             .on_click(cx.listener(|this, _, _, cx| this.close_find(cx))),
                     ),
             )
@@ -2545,7 +2560,7 @@ impl TerminalView {
             self.find.is_none() && self.history_panel.is_none() && self.editor.menu.is_none();
         Some(
             crate::a11y::editable(div().id("command-line"), buf.text().to_owned(), from, at)
-                .aria_label("Comando")
+                .aria_label(t!("terminal.command"))
                 .when(writing, |d| d.aria_active_descendant())
                 .absolute()
                 .left(x)
@@ -2569,8 +2584,8 @@ impl TerminalView {
         // How the last command went, for who cannot see its color.
         let result = match (&info.last_command, info.last_exit) {
             _ if info.running => String::new(),
-            (Some(c), Some(0)) => format!("{c}: terminó bien"),
-            (Some(c), Some(n)) => format!("{c}: falló con código {n}"),
+            (Some(c), Some(0)) => t!("terminal.ended_well", command = c),
+            (Some(c), Some(n)) => t!("terminal.ended_badly", command = c, code = n),
             _ => String::new(),
         };
         div()
@@ -2640,7 +2655,7 @@ impl TerminalView {
                     div()
                         .id("back-to-bottom")
                         .role(gpui::Role::Button)
-                        .aria_label("Ir al final")
+                        .aria_label(t!("terminal.to_bottom"))
                         .aria_keyshortcuts("Command+Down")
                         .flex()
                         .flex_none()
@@ -2651,8 +2666,12 @@ impl TerminalView {
                         .rounded(px(theme().radii.control))
                         .text_color(rgb(ui.text_body))
                         .hover(|s| s.bg(rgb(ui.bg_raised)))
-                        .child(format!("{} líneas abajo", group_thousands(n as usize)))
-                        .child(div().text_color(rgb(ui.accent_fg)).child("Ir al final ⌘↓"))
+                        .child(t!("terminal.lines_below", n = thousands(n as usize)))
+                        .child(
+                            div()
+                                .text_color(rgb(ui.accent_fg))
+                                .child(t!("terminal.to_bottom_keys")),
+                        )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.session.scroll_to_bottom();
                             cx.notify();
@@ -2678,19 +2697,6 @@ fn chip(label: SharedString, dot: coral_theme::Rgb) -> impl IntoElement {
         .text_color(rgb(ui.text_body))
         .child(div().size(px(6.0)).rounded_full().bg(rgb(dot)))
         .child(label)
-}
-
-/// `12480` → `12 480`, as Spanish typography groups digits.
-pub fn group_thousands(n: usize) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push('\u{202f}');
-        }
-        out.push(ch);
-    }
-    out
 }
 
 impl Render for TerminalView {
@@ -2848,9 +2854,9 @@ impl Render for TerminalView {
             .id("terminal-pane")
             // VoiceOver reads the visible screen as the terminal's value.
             .role(gpui::Role::Terminal)
-            .aria_label(SharedString::from(format!(
-                "Terminal, {}",
-                self.cwd_label()
+            .aria_label(SharedString::from(t!(
+                "terminal.name",
+                title = self.cwd_label()
             )))
             .a11y_synthetic_children({
                 let text = self.snapshot.as_ref().map(|s| s.text()).unwrap_or_default();
@@ -3050,7 +3056,7 @@ pub fn short_duration(d: Duration) -> String {
     }
     if ms < 10_000 {
         let tenths = (ms + 50) / 100;
-        return format!("{},{} s", tenths / 10, tenths % 10);
+        return coral_i18n::decimal(&format!("{}.{} s", tenths / 10, tenths % 10));
     }
     let s = d.as_secs();
     match s {
@@ -3079,7 +3085,7 @@ pub fn clock(unix: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, blink_on, file_url_path, group_thousands, short_duration};
+    use super::{Duration, blink_on, file_url_path, short_duration};
 
     #[test]
     fn a_shell_on_its_own_is_not_a_running_program() {
@@ -3124,18 +3130,11 @@ mod tests {
 
     #[test]
     fn durations_are_short_and_spanish() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         assert_eq!(short_duration(Duration::from_millis(80)), "80 ms");
         assert_eq!(short_duration(Duration::from_millis(1240)), "1,2 s");
         assert_eq!(short_duration(Duration::from_secs(42)), "42 s");
         assert_eq!(short_duration(Duration::from_secs(125)), "2 min 5 s");
         assert_eq!(short_duration(Duration::from_secs(3900)), "1 h 5 min");
-    }
-
-    #[test]
-    fn groups_digits_with_thin_spaces() {
-        assert_eq!(group_thousands(7), "7");
-        assert_eq!(group_thousands(999), "999");
-        assert_eq!(group_thousands(12480), "12\u{202f}480");
-        assert_eq!(group_thousands(1234567), "1\u{202f}234\u{202f}567");
     }
 }

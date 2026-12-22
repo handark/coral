@@ -1,6 +1,7 @@
 //! The menu of a right click (or ⌃ click). It only offers what can be done
 //! at that spot; what does not apply right now shows dimmed.
 
+use coral_i18n::t;
 use gpui::{
     Action, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
     Pixels, Point, SharedString, Window, anchored, deferred, div, prelude::*, px,
@@ -153,7 +154,7 @@ impl Render for ContextMenu {
         let mut list = div()
             .id("context-menu")
             .role(gpui::Role::Menu)
-            .aria_label("Menú contextual")
+            .aria_label(t!("terminal.menu"))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .occlude()

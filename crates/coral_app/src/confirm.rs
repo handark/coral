@@ -1,5 +1,6 @@
 //! «¿Cerrar el panel?»: asked only when closing would stop a program.
 
+use coral_i18n::{t, tn};
 use gpui::{
     Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, SharedString, Window,
     div, prelude::*, px,
@@ -21,26 +22,27 @@ pub enum Target {
 /// Title, explanation and button for closing `target` while `running` runs.
 fn wording(target: &Target, running: &[String]) -> (&'static str, String, &'static str) {
     let (title, button) = match target {
-        Target::Pane(_) => ("¿Cerrar este panel?", "Cerrar panel"),
-        Target::Tab(_) => ("¿Cerrar esta pestaña?", "Cerrar pestaña"),
-        Target::Window => ("¿Cerrar esta ventana?", "Cerrar ventana"),
-        Target::Quit => ("¿Salir de Coral?", "Salir"),
+        Target::Pane(_) => (t!("confirm.pane"), t!("confirm.close_pane")),
+        Target::Tab(_) => (t!("confirm.tab"), t!("confirm.close_tab")),
+        Target::Window => (t!("confirm.window"), t!("confirm.close_window")),
+        Target::Quit => (t!("confirm.quit"), t!("confirm.quit_button")),
     };
     let body = match running {
-        [one] => format!("«{one}» sigue en marcha y se detendrá."),
+        [one] => t!("confirm.running.one", names = one),
         many => {
             const NAMED: usize = 3;
-            let mut names: Vec<String> =
-                many.iter().take(NAMED).map(|n| format!("«{n}»")).collect();
-            let last = if many.len() > NAMED {
-                format!("{} más", many.len() - NAMED)
-            } else {
-                names.pop().unwrap_or_default()
-            };
-            format!(
-                "Hay {} programas en marcha y se detendrán: {} y {last}.",
+            let mut names: Vec<String> = many
+                .iter()
+                .take(NAMED)
+                .map(|n| t!("confirm.program", name = n))
+                .collect();
+            if many.len() > NAMED {
+                names.push(t!("confirm.more", n = many.len() - NAMED));
+            }
+            tn!(
+                "confirm.running",
                 many.len(),
-                names.join(", ")
+                names = coral_i18n::join(&names)
             )
         }
     };
@@ -167,7 +169,7 @@ impl Render for Confirm {
                             .gap(px(8.0))
                             .pt(px(10.0))
                             .child(
-                                button("confirm-cancel", "Cancelar", "esc")
+                                button("confirm-cancel", t!("confirm.cancel"), "esc")
                                     .bg(rgb(ui.bg_surface))
                                     .border_color(rgb(ui.track))
                                     .text_color(rgb(ui.text_body))
@@ -198,6 +200,7 @@ mod tests {
 
     #[test]
     fn names_what_would_stop() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         assert_eq!(
             body(&["npm run dev"]),
             "«npm run dev» sigue en marcha y se detendrá."

@@ -4,6 +4,7 @@
 //! to parse keeps the previous good config and reports the error, so a typo
 //! while editing never breaks the running terminal.
 
+use coral_i18n::t;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -14,12 +15,30 @@ use serde::Deserialize;
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub general: GeneralConfig,
     pub font: FontConfig,
     pub window: WindowConfig,
     pub cursor: CursorConfig,
     pub terminal: TerminalConfig,
     pub theme: ThemeConfig,
     pub ai: AiConfig,
+}
+
+/// The language of Coral's own texts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    /// The Mac's.
+    #[default]
+    Auto,
+    Es,
+    En,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GeneralConfig {
+    pub language: Language,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -317,7 +336,7 @@ impl Default for ThemeConfig {
     }
 }
 
-/// A TOML error in one Spanish line: where it is, what it says and why.
+/// A TOML error in one line people understand: where it is, what it says and why.
 fn describe(text: &str, e: &toml::de::Error) -> String {
     let raw = e.message();
     let quoted = |after: &str| {
@@ -325,15 +344,15 @@ fn describe(text: &str, e: &toml::de::Error) -> String {
         rest.split('`').next().map(str::to_owned)
     };
     let why = if let Some(key) = quoted("unknown field `") {
-        format!("la opción «{key}» no existe")
+        t!("config.no_option", key = key)
     } else if let Some(value) = quoted("unknown variant `") {
-        format!("«{value}» no es un valor válido")
+        t!("config.bad_value", value = value)
     } else if raw.contains("invalid type") || raw.contains("invalid value") {
-        "el valor no es del tipo esperado".to_owned()
+        t!("config.bad_type").to_owned()
     } else if raw.contains("duplicate key") {
-        "la opción está repetida".to_owned()
+        t!("config.repeated").to_owned()
     } else {
-        "no se entiende lo que hay escrito".to_owned()
+        t!("config.unreadable").to_owned()
     };
     let Some(span) = e.span() else { return why };
     let start = span.start.min(text.len());
@@ -342,8 +361,10 @@ fn describe(text: &str, e: &toml::de::Error) -> String {
         .filter(|b| **b == b'\n')
         .count();
     match text.lines().nth(number).map(str::trim) {
-        Some(line) if !line.is_empty() => format!("línea {}, `{line}`: {why}", number + 1),
-        _ => format!("línea {}: {why}", number + 1),
+        Some(line) if !line.is_empty() => {
+            t!("config.line_text", n = number + 1, line = line, why = why)
+        }
+        _ => t!("config.line", n = number + 1, why = why),
     }
 }
 
@@ -385,10 +406,7 @@ impl Config {
             "ollama",
         ];
         if !PROVIDERS.contains(&c.ai.provider.trim().to_ascii_lowercase().as_str()) {
-            return Err(format!(
-                "[ai] provider = \"{}\": usa anthropic, openai, gemini, openai-compatible u ollama",
-                c.ai.provider
-            ));
+            return Err(t!("config.provider", value = c.ai.provider));
         }
         Ok(c)
     }
@@ -403,7 +421,7 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(ConfigError {
                 path: path.to_owned(),
-                message: format!("no se puede leer el archivo ({e})"),
+                message: t!("config.read", error = e),
             }),
         }
     }
@@ -504,6 +522,7 @@ mod tests {
 
     #[test]
     fn unknown_keys_and_bad_types_are_errors() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         assert!(
             Config::parse("[font]\nsise = 12")
                 .unwrap_err()

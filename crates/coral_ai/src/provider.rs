@@ -5,6 +5,7 @@
 //! returns text that should parse as that JSON. Building the request and
 //! reading the reply are plain functions so tests need no network.
 
+use coral_i18n::t;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +48,7 @@ impl Provider {
             Self::Anthropic => "Claude",
             Self::OpenAi => "OpenAI",
             Self::Gemini => "Gemini",
-            Self::Compatible => "la IA",
+            Self::Compatible => t!("ai.the_ai"),
             Self::Ollama => "Ollama",
         }
     }
@@ -125,7 +126,7 @@ impl Provider {
             Self::Anthropic => "console.anthropic.com",
             Self::OpenAi => "platform.openai.com/api-keys",
             Self::Gemini => "aistudio.google.com/apikey",
-            Self::Compatible => "la web de tu proveedor",
+            Self::Compatible => t!("ai.provider_site"),
             Self::Ollama => "",
         }
     }
@@ -187,10 +188,7 @@ fn user_with_schema(a: &Ask) -> String {
     if a.provider == Provider::Anthropic {
         a.user.to_owned()
     } else {
-        format!(
-            "{}\n\nResponde solo con un objeto JSON, sin texto alrededor, que cumpla este esquema:\n{}",
-            a.user, a.schema
-        )
+        t!("prompt.json", question = a.user, schema = a.schema)
     }
 }
 
@@ -403,14 +401,14 @@ pub fn http_message(p: Provider, status: u16, v: &Value, model: &str) -> String 
     let who = p.label();
     match (p, status) {
         (Provider::Ollama, 404) => {
-            format!("Ollama no tiene el modelo «{model}». Descárgalo con `ollama pull {model}`.")
+            t!("ai.http_model_missing", model = model)
         }
-        (_, 401) => format!("{who} no acepta la API key; revísala"),
-        (_, 403) => "Tu cuenta no tiene permiso para este modelo".into(),
-        (_, 404) => format!("Modelo «{model}» no encontrado. {detail}"),
-        (_, 429) => "Demasiadas peticiones o sin saldo; prueba en un momento".into(),
-        (_, 500..=599) => format!("{who} no está disponible ahora; prueba en un momento"),
-        _ => format!("Error {status}: {detail}"),
+        (_, 401) => t!("ai.http_key", who = who),
+        (_, 403) => t!("ai.http_forbidden").into(),
+        (_, 404) => t!("ai.http_not_found", model = model, detail = detail),
+        (_, 429) => t!("ai.http_busy").into(),
+        (_, 500..=599) => t!("ai.http_down", who = who),
+        _ => t!("ai.http_other", status = status, detail = detail),
     }
 }
 
@@ -470,6 +468,7 @@ mod tests {
 
     #[test]
     fn compatible_servers_use_their_base_url_and_may_go_without_a_key() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         let schema = json!({"type": "object"});
         let r = build(&Ask {
             provider: Provider::Compatible,

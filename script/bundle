@@ -56,7 +56,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
-  <key>CFBundleDevelopmentRegion</key><string>es</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleLocalizations</key><array><string>en</string><string>es</string></array>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -79,7 +80,7 @@ DMG=$OUT/Coral-$VERSION.dmg
 rm -f "$DMG"
 mkdir "$TMP/dmg"
 cp -R "$APP" "$TMP/dmg/"
-ln -s /Applications "$TMP/dmg/Aplicaciones"
+ln -s /Applications "$TMP/dmg/Applications"
 hdiutil create -quiet -volname Coral -srcfolder "$TMP/dmg" -ov -format UDZO "$DMG"
 if [[ -n "${CORAL_SIGN_IDENTITY:-}" ]]; then
   codesign --force --timestamp --sign "$CORAL_SIGN_IDENTITY" "$DMG"

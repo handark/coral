@@ -2,6 +2,7 @@
 //! so the UI never waits on the disk. Reads (Ctrl+R, suggestions) use their
 //! own connection; SQLite in WAL mode lets both run at once.
 
+use coral_i18n::t;
 use std::cell::RefCell;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -28,14 +29,14 @@ fn writer() -> Option<&'static Sender<Entry>> {
                     let mut db = match History::open(&coral_history::default_path()) {
                         Ok(db) => db,
                         Err(e) => {
-                            eprintln!("coral: historial no disponible: {e}");
+                            eprintln!("{}", t!("log.history", error = e));
                             return;
                         }
                     };
                     import_zsh_history(&mut db);
                     for e in rx {
                         if let Err(err) = db.add(&e) {
-                            eprintln!("coral: no pude guardar en el historial: {err}");
+                            eprintln!("{}", t!("log.history_save", error = err));
                         }
                     }
                 })
@@ -67,7 +68,7 @@ fn import_zsh_history(db: &mut History) {
     match db.import_once("zsh_history", &entries) {
         Ok(0) => {}
         Ok(_) => *RECENT.lock().unwrap_or_else(|e| e.into_inner()) = None,
-        Err(e) => eprintln!("coral: no pude importar ~/.zsh_history: {e}"),
+        Err(e) => eprintln!("{}", t!("log.history_import", error = e)),
     }
 }
 

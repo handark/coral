@@ -2,6 +2,7 @@
 //! through the list repaints the real terminal behind it; Enter keeps the
 //! theme, Esc goes back to the one you had.
 
+use coral_i18n::{t, tn};
 use gpui::{
     Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, ScrollEvent,
     SharedString, Window, div, prelude::*, px,
@@ -262,15 +263,12 @@ impl Render for ThemePicker {
         self.selected = self.selected.min(self.matches.len().saturating_sub(1));
         self.top = self.top.min(self.matches.len().saturating_sub(VISIBLE));
         let query: SharedString = if self.query.is_empty() {
-            "Busca un tema…".into()
+            t!("themes.placeholder").into()
         } else {
             self.query.clone().into()
         };
         let count = self.matches.len();
-        let count_label: SharedString = match count {
-            1 => "1 tema".into(),
-            n => format!("{n} temas").into(),
-        };
+        let count_label: SharedString = tn!("themes.count", count).into();
 
         let mut list = div().flex().flex_col().py(px(4.0));
         for row in self.top..(self.top + VISIBLE).min(count) {
@@ -313,7 +311,7 @@ impl Render for ThemePicker {
                             .child(if t.is_some() {
                                 SharedString::from(e.name.clone())
                             } else {
-                                format!("{} (no se pudo leer)", e.name).into()
+                                t!("themes.unreadable", name = e.name).into()
                             }),
                     )
                     .child(
@@ -362,7 +360,7 @@ impl Render for ThemePicker {
                 div()
                     .id("theme-picker")
                     .role(gpui::Role::Dialog)
-                    .aria_label("Temas")
+                    .aria_label(t!("themes.name"))
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
                     .on_action(cx.listener(|p, _: &crate::actions::Paste, _, cx| p.paste(cx)))
@@ -427,7 +425,7 @@ impl Render for ThemePicker {
                                 .py(px(12.0))
                                 .text_size(px(13.0))
                                 .text_color(rgb(ui.text_muted))
-                                .child("Ningún tema se llama así. Prueba con otra palabra."),
+                                .child(t!("themes.empty")),
                         )
                     })
                     .child(div().relative().child(list).when(count > VISIBLE, |d| {
@@ -457,9 +455,9 @@ impl Render for ThemePicker {
                             .border_color(rgb(ui.track))
                             .text_size(px(11.0))
                             .text_color(rgb(ui.text_muted))
-                            .child(key("↑↓", "probar"))
-                            .child(key("↩", "guardar"))
-                            .child(key("esc", "volver")),
+                            .child(key("↑↓", t!("themes.try")))
+                            .child(key("↩", t!("themes.save")))
+                            .child(key("esc", t!("themes.back"))),
                     ),
             )
     }

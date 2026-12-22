@@ -5,7 +5,9 @@ use std::sync::OnceLock;
 
 use regex::{Captures, Regex};
 
-pub const MASK: &str = "[oculto]";
+pub fn mask() -> &'static str {
+    coral_i18n::t!("ai.mask")
+}
 
 /// Text with its secrets replaced, and how many were found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,7 +84,7 @@ fn rules() -> &'static [Rule] {
     })
 }
 
-/// `text` with every secret replaced by [`MASK`].
+/// `text` with every secret replaced by [`mask`].
 pub fn redact(text: &str) -> Redacted {
     let mut out = text.to_owned();
     let mut hidden = 0;
@@ -92,14 +94,14 @@ pub fn redact(text: &str) -> Redacted {
             let Some(target) = c.get(rule.group) else {
                 return whole.as_str().to_owned();
             };
-            if target.as_str() == MASK || target.as_str().trim_matches(['"', '\'']) == MASK {
+            if target.as_str() == mask() || target.as_str().trim_matches(['"', '\'']) == mask() {
                 return whole.as_str().to_owned();
             }
             hidden += 1;
             let start = target.start() - whole.start();
             let end = target.end() - whole.start();
             let w = whole.as_str();
-            format!("{}{MASK}{}", &w[..start], &w[end..])
+            format!("{}{}{}", &w[..start], mask(), &w[end..])
         });
         out = replaced.into_owned();
     }
@@ -254,6 +256,7 @@ mod tests {
 
     #[test]
     fn keeps_names_and_counts() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         let r = redact("API_TOKEN=abc\nDB_PASSWORD=xyz\n");
         assert_eq!(r.text, "API_TOKEN=[oculto]\nDB_PASSWORD=[oculto]\n");
         assert_eq!(r.hidden, 2);

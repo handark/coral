@@ -110,6 +110,10 @@ impl TextField {
         cx.notify();
     }
 
+    pub fn set_label(&mut self, text: impl Into<SharedString>) {
+        self.label = text.into();
+    }
+
     pub fn set_placeholder(&mut self, text: impl Into<SharedString>) {
         self.placeholder = text.into();
     }

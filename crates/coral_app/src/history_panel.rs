@@ -1,6 +1,7 @@
 //! Ctrl+R: search every command you have run, with where, when, how long
 //! and how it ended. The view draws it; this holds the state and ranking.
 
+use coral_i18n::{t, tn};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use coral_editor::fuzzy;
@@ -151,13 +152,13 @@ pub fn ago(unix: u64) -> String {
         .map_or(0, |d| d.as_secs());
     let s = now.saturating_sub(unix);
     match s {
-        0..=59 => "ahora".into(),
-        60..=3599 => format!("hace {} min", s / 60),
-        3600..=86_399 => format!("hace {} h", s / 3600),
-        86_400..=172_799 => "ayer".into(),
-        _ if s < 30 * 86_400 => format!("hace {} días", s / 86_400),
-        _ if s < 365 * 86_400 => format!("hace {} meses", (s / (30 * 86_400)).max(1)),
-        _ => format!("hace {} años", s / (365 * 86_400)),
+        0..=59 => t!("ago.now").into(),
+        60..=3599 => t!("ago.minutes", n = s / 60),
+        3600..=86_399 => t!("ago.hours", n = s / 3600),
+        86_400..=172_799 => t!("ago.yesterday").into(),
+        _ if s < 30 * 86_400 => t!("ago.days", n = s / 86_400),
+        _ if s < 365 * 86_400 => tn!("ago.months", (s / (30 * 86_400)) as usize),
+        _ => tn!("ago.years", (s / (365 * 86_400)) as usize),
     }
 }
 
@@ -202,6 +203,7 @@ mod tests {
 
     #[test]
     fn relative_times() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()

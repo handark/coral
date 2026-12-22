@@ -4,6 +4,7 @@
 //! `.env.example` key names...). Never runs anything and never reads the
 //! values in `.env` files. The AI is only asked when this finds nothing.
 
+use coral_i18n::t;
 use std::path::{Path, PathBuf};
 
 /// A command to run, with a short note on why.
@@ -254,7 +255,7 @@ impl<'a> Detector<'a> {
             } else {
                 format!("{pm} install")
             };
-            self.push_step(step(install, "dependencias"));
+            self.push_step(step(install, t!("project.dependencies")));
         }
 
         // Environment.
@@ -272,40 +273,43 @@ impl<'a> Detector<'a> {
                 self.source("prisma/schema.prisma");
             }
             if self.has("prisma/migrations") {
-                self.push_step(step(exec("prisma migrate dev"), "crea las tablas"));
+                self.push_step(step(exec("prisma migrate dev"), t!("project.tables")));
             } else {
-                self.push_step(step(exec("prisma generate"), "cliente de la base de datos"));
+                self.push_step(step(exec("prisma generate"), t!("project.db_client")));
             }
         }
         if deps("drizzle-kit").is_some() {
             self.with.push("Drizzle".into());
             if script("db:migrate").is_some() {
-                self.push_step(step(run("db:migrate"), "migraciones"));
+                self.push_step(step(run("db:migrate"), t!("project.migrations")));
             }
         }
 
         // Run.
-        let port_note = |p: Option<u16>| p.map(|p| format!("abre :{p}"));
+        let port_note = |p: Option<u16>| p.map(|p| t!("project.opens", port = p));
         let dev = ["dev", "start:dev", "develop", "serve", "start"]
             .iter()
             .find(|s| script(s).is_some());
         if dev.is_none() && script("tauri").is_some() {
-            self.push_step(step(format!("{} dev", run("tauri")), "abre la app"));
+            self.push_step(step(
+                format!("{} dev", run("tauri")),
+                t!("project.opens_app"),
+            ));
         }
         if let Some(s) = dev {
             let body = script(s).cloned().unwrap_or_default();
             let note = guess_port(&body)
-                .map(|p| format!("abre :{p}"))
+                .map(|p| t!("project.opens", port = p))
                 .or_else(|| port_note(port))
-                .unwrap_or_else(|| "modo desarrollo".into());
+                .unwrap_or_else(|| t!("project.dev").into());
             self.push_step(step(run(s), note));
         }
         for (name, note) in [
-            ("test", "pruebas"),
-            ("build", "compila"),
-            ("lint", "revisa el código"),
-            ("typecheck", "tipos"),
-            ("start", "producción"),
+            ("test", t!("project.test")),
+            ("build", t!("project.build")),
+            ("lint", t!("project.lint")),
+            ("typecheck", t!("project.types")),
+            ("start", t!("project.production")),
         ] {
             if script(name).is_some() {
                 self.push_extra(step(run(name), note));
@@ -355,11 +359,10 @@ impl<'a> Detector<'a> {
             .iter()
             .find(|k| keys.iter().any(|x| x == *k));
         let note = match (keys.len(), known) {
-            (0, _) => "variables de entorno".to_owned(),
-            (1, _) => format!("rellena {}", keys[0]),
-            (2, Some(k)) => format!("rellena {k} y 1 más"),
-            (n, Some(k)) => format!("rellena {k} y {} más", n - 1),
-            (n, None) => format!("{n} variables por rellenar"),
+            (0, _) => t!("project.env").to_owned(),
+            (1, _) => t!("project.fill", key = keys[0]),
+            (n, Some(k)) => t!("project.fill_more", key = k, n = n - 1),
+            (n, None) => t!("project.fill_count", n = n),
         };
         self.push_step(step(format!("cp {example} {target}"), note));
     }
@@ -391,15 +394,15 @@ impl<'a> Detector<'a> {
         } else {
             "cargo"
         };
-        self.push_step(step(format!("{cargo} build"), "compila"));
+        self.push_step(step(format!("{cargo} build"), t!("project.build")));
         let has_bin = self.has("src/main.rs") || doc.get("bin").is_some();
         if has_bin {
-            self.push_step(step(format!("{cargo} run"), "ejecuta"));
+            self.push_step(step(format!("{cargo} run"), t!("project.run")));
         } else if let Some(name) = self.workspace_bin(&doc) {
-            self.push_step(step(format!("{cargo} run -p {name}"), "ejecuta"));
+            self.push_step(step(format!("{cargo} run -p {name}"), t!("project.run")));
         }
-        self.push_extra(step(format!("{cargo} test"), "pruebas"));
-        self.push_extra(step(format!("{cargo} clippy"), "revisa el código"));
+        self.push_extra(step(format!("{cargo} test"), t!("project.test")));
+        self.push_extra(step(format!("{cargo} clippy"), t!("project.lint")));
     }
 
     /// The one workspace member that builds a program, if there is one.
@@ -479,13 +482,13 @@ impl<'a> Detector<'a> {
             _ => "",
         };
         match tool {
-            "uv" => self.push_step(step("uv sync", "entorno y dependencias")),
-            "poetry" => self.push_step(step("poetry install", "entorno y dependencias")),
+            "uv" => self.push_step(step("uv sync", t!("project.env_deps"))),
+            "poetry" => self.push_step(step("poetry install", t!("project.env_deps"))),
             _ => {
                 if !self.has(".venv") && !self.has("venv") {
                     self.push_step(step(
                         "python3 -m venv .venv && source .venv/bin/activate",
-                        "entorno virtual",
+                        t!("project.venv"),
                     ));
                 }
                 let install = if reqs {
@@ -493,18 +496,18 @@ impl<'a> Detector<'a> {
                 } else {
                     "pip install -e ."
                 };
-                self.push_step(step(install, "dependencias"));
+                self.push_step(step(install, t!("project.dependencies")));
             }
         }
         self.env_file(".env");
         if django {
             self.push_step(step(
                 format!("{runner}python manage.py migrate"),
-                "crea las tablas",
+                t!("project.tables"),
             ));
             self.push_step(step(
                 format!("{runner}python manage.py runserver"),
-                "abre :8000",
+                t!("project.opens", port = 8000),
             ));
         } else if kind == "FastAPI" {
             if let Some(app) = ["main.py", "app/main.py", "src/main.py"]
@@ -514,16 +517,19 @@ impl<'a> Detector<'a> {
                 let module = app.trim_end_matches(".py").replace('/', ".");
                 self.push_step(step(
                     format!("{runner}uvicorn {module}:app --reload"),
-                    "abre :8000",
+                    t!("project.opens", port = 8000),
                 ));
             }
         } else if kind == "Flask" {
-            self.push_step(step(format!("{runner}flask run"), "abre :5000"));
+            self.push_step(step(
+                format!("{runner}flask run"),
+                t!("project.opens", port = 5000),
+            ));
         } else if let Some(main) = ["main.py", "app.py"].iter().find(|p| self.has(p)) {
-            self.push_step(step(format!("{runner}python {main}"), "ejecuta"));
+            self.push_step(step(format!("{runner}python {main}"), t!("project.run")));
         }
         if self.has("tests") || lower.contains("pytest") {
-            self.push_extra(step(format!("{runner}pytest"), "pruebas"));
+            self.push_extra(step(format!("{runner}pytest"), t!("project.test")));
         }
     }
 
@@ -536,9 +542,9 @@ impl<'a> Detector<'a> {
         self.source("go.mod");
         self.kinds.push("Go".into());
         self.manager.get_or_insert_with(|| "go".into());
-        self.push_step(step("go mod download", "dependencias"));
+        self.push_step(step("go mod download", t!("project.dependencies")));
         if self.has("main.go") {
-            self.push_step(step("go run .", "ejecuta"));
+            self.push_step(step("go run .", t!("project.run")));
         } else if let Ok(rd) = std::fs::read_dir(self.dir.join("cmd")) {
             let mut cmds: Vec<String> = rd
                 .filter_map(Result::ok)
@@ -547,11 +553,11 @@ impl<'a> Detector<'a> {
                 .collect();
             cmds.sort();
             if let Some(c) = cmds.first() {
-                self.push_step(step(format!("go run ./cmd/{c}"), "ejecuta"));
+                self.push_step(step(format!("go run ./cmd/{c}"), t!("project.run")));
             }
         }
-        self.push_extra(step("go test ./...", "pruebas"));
-        self.push_extra(step("go build ./...", "compila"));
+        self.push_extra(step("go test ./...", t!("project.test")));
+        self.push_extra(step("go build ./...", t!("project.build")));
     }
 
     fn ruby(&mut self) {
@@ -562,11 +568,11 @@ impl<'a> Detector<'a> {
         let rails = self.has("bin/rails");
         self.kinds.push(if rails { "Rails" } else { "Ruby" }.into());
         self.manager.get_or_insert_with(|| "bundler".into());
-        self.push_step(step("bundle install", "dependencias"));
+        self.push_step(step("bundle install", t!("project.dependencies")));
         if rails {
-            self.push_step(step("bin/rails db:prepare", "base de datos"));
-            self.push_step(step("bin/rails server", "abre :3000"));
-            self.push_extra(step("bin/rails test", "pruebas"));
+            self.push_step(step("bin/rails db:prepare", t!("project.database")));
+            self.push_step(step("bin/rails server", t!("project.opens", port = 3000)));
+            self.push_extra(step("bin/rails test", t!("project.test")));
         }
     }
 
@@ -576,13 +582,13 @@ impl<'a> Detector<'a> {
         }
         self.source("build.zig");
         self.kinds.push("Zig".into());
-        self.push_step(step("zig build", "compila"));
+        self.push_step(step("zig build", t!("project.build")));
         let text = self.read("build.zig").unwrap_or_default();
         if text.contains("\"run\"") {
-            self.push_step(step("zig build run", "ejecuta"));
+            self.push_step(step("zig build run", t!("project.run")));
         }
         if text.contains("\"test\"") {
-            self.push_extra(step("zig build test", "pruebas"));
+            self.push_extra(step("zig build test", t!("project.test")));
         }
     }
 
@@ -618,13 +624,13 @@ impl<'a> Detector<'a> {
             self.kinds.push("Make".into());
         }
         let known = [
-            ("setup", "prepara el proyecto"),
-            ("install", "dependencias"),
-            ("deps", "dependencias"),
-            ("dev", "modo desarrollo"),
-            ("run", "ejecuta"),
-            ("start", "arranca"),
-            ("serve", "arranca"),
+            ("setup", t!("project.setup")),
+            ("install", t!("project.dependencies")),
+            ("deps", t!("project.dependencies")),
+            ("dev", t!("project.dev")),
+            ("run", t!("project.run")),
+            ("start", t!("project.start")),
+            ("serve", t!("project.start")),
         ];
         for (t, note) in known {
             if targets.iter().any(|x| x == t) {
@@ -637,16 +643,16 @@ impl<'a> Detector<'a> {
             }
         }
         for (t, note) in [
-            ("test", "pruebas"),
-            ("build", "compila"),
-            ("lint", "revisa"),
+            ("test", t!("project.test")),
+            ("build", t!("project.build")),
+            ("lint", t!("project.lint_short")),
         ] {
             if targets.iter().any(|x| x == t) {
                 self.push_extra(step(format!("make {t}"), note));
             }
         }
         if alone && self.steps.is_empty() {
-            self.push_step(step("make", format!("objetivo «{}»", targets[0])));
+            self.push_step(step("make", t!("project.target", name = targets[0])));
         }
     }
 
@@ -662,7 +668,7 @@ impl<'a> Detector<'a> {
         self.source(name);
         let services = compose_services(&self.read(name).unwrap_or_default());
         let note = if services.is_empty() {
-            "servicios".to_owned()
+            t!("project.services").to_owned()
         } else {
             services
                 .iter()
@@ -682,9 +688,13 @@ impl<'a> Detector<'a> {
             .steps
             .iter()
             .position(|s| {
-                s.note.contains("tablas")
-                    || s.note.contains("migraciones")
-                    || s.note.contains("base de datos")
+                [
+                    t!("project.tables"),
+                    t!("project.migrations"),
+                    t!("project.database"),
+                    t!("project.db_client"),
+                ]
+                .contains(&s.note.as_str())
             })
             .unwrap_or(self.steps.len());
         if !self.steps.iter().any(|s| s.command == up.command) {
@@ -696,17 +706,22 @@ impl<'a> Detector<'a> {
         if self.kinds.is_empty() || self.steps.is_empty() && self.extras.is_empty() {
             return None;
         }
-        let mut title = format!("Proyecto {}", self.kinds.join(" y "));
         let mut extra = self.with.clone();
         if let Some(m) = &self.manager
             && ["npm", "pnpm", "yarn", "bun", "uv", "poetry"].contains(&m.as_str())
         {
             extra.push(m.clone());
         }
-        if !extra.is_empty() {
-            title.push_str(" con ");
-            title.push_str(&join_es(&extra));
-        }
+        let kind = coral_i18n::join(&self.kinds);
+        let title = if extra.is_empty() {
+            t!("project.title", kind = kind)
+        } else {
+            t!(
+                "project.title_with",
+                kind = kind,
+                tools = coral_i18n::join(&extra)
+            )
+        };
         Some(Project {
             root: self.dir.to_path_buf(),
             title,
@@ -714,15 +729,6 @@ impl<'a> Detector<'a> {
             steps: self.steps,
             extras: self.extras,
         })
-    }
-}
-
-/// «a, b y c».
-pub fn join_es(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [a] => a.clone(),
-        [rest @ .., last] => format!("{} y {last}", rest.join(", ")),
     }
 }
 
@@ -797,6 +803,7 @@ mod tests {
 
     #[test]
     fn next_with_prisma_and_pnpm() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         let d = dir(
             "next",
             &[
@@ -830,10 +837,17 @@ mod tests {
         assert_eq!(p.steps[3].note, "abre :3000");
         assert!(p.sources.contains(&"pnpm-lock.yaml".to_owned()));
         assert_eq!(p.extras.len(), 2);
+        // Another language changes the words, never the commands.
+        coral_i18n::set_for_thread(coral_i18n::Lang::En);
+        let en = detect(&d.0).unwrap();
+        assert_eq!(en.title, "Next.js 16 project with Prisma and pnpm");
+        assert_eq!(en.steps[1].note, "fill in DATABASE_URL and 1 more");
+        assert_eq!(commands(&en), commands(&p));
     }
 
     #[test]
     fn angular_with_npm_installed_already() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         let d = dir(
             "ng",
             &[
@@ -856,6 +870,7 @@ mod tests {
 
     #[test]
     fn vite_port_from_the_script_and_nvmrc() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         let d = dir(
             "vite",
             &[
@@ -876,6 +891,7 @@ mod tests {
 
     #[test]
     fn rust_workspace_with_compose_db() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         let d = dir(
             "rs",
             &[
@@ -894,6 +910,7 @@ mod tests {
 
     #[test]
     fn python_flavours() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         let d = dir(
             "dj",
             &[
@@ -929,6 +946,7 @@ mod tests {
 
     #[test]
     fn go_ruby_and_make() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         let d = dir("go", &[("go.mod", "module x"), ("cmd/api/main.go", "")]);
         assert_eq!(
             commands(&detect(&d.0).unwrap()),
@@ -950,6 +968,7 @@ mod tests {
 
     #[test]
     fn tauri_zig_and_workspace_programs() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         let d = dir(
             "tauri",
             &[

@@ -1,5 +1,6 @@
 //! «Atajos de teclado» (⌘/): the shortcuts worth knowing, on one screen.
 
+use coral_i18n::t;
 use gpui::{
     Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, Window, div,
     prelude::*, px,
@@ -7,66 +8,67 @@ use gpui::{
 
 use crate::paint::{rgb, rgba};
 
+/// The names of its texts in the catalog; keys that need words are names too.
 type Group = (&'static str, &'static [(&'static str, &'static str)]);
 
 const LEFT: &[Group] = &[
     (
-        "Escribir un comando",
+        "shortcuts.typing",
         &[
-            ("Completar", "⇥"),
-            ("Aceptar la sugerencia gris", "→"),
-            ("Corregir el comando subrayado", "⌥⇥"),
-            ("Buscar en el historial", "⌃R"),
-            ("Otra línea", "⇧↩"),
-            ("Preguntar a la IA", "# pregunta"),
-            ("Elegir en una tarjeta", "⌃1 … ⌃9"),
+            ("shortcuts.complete", "⇥"),
+            ("shortcuts.accept", "→"),
+            ("shortcuts.fix", "⌥⇥"),
+            ("shortcuts.history", "⌃R"),
+            ("shortcuts.newline", "⇧↩"),
+            ("shortcuts.ask", "shortcuts.ask_keys"),
+            ("shortcuts.pick", "⌃1 … ⌃9"),
         ],
     ),
     (
-        "Comandos ejecutados",
+        "shortcuts.ran",
         &[
-            ("Comando anterior", "⌘↑"),
-            ("Comando siguiente", "⌘↓"),
-            ("Ir al último error", "⌘⇧E"),
-            ("Explicar el error con IA", "⌘⌥E"),
-            ("Repetir el comando", "⌘⌥R"),
-            ("Copiar la salida", "⌘⇧C"),
-            ("Copiar el comando", "⌘⌥C"),
-            ("Buscar en la salida", "⌘F"),
+            ("shortcuts.previous_command", "⌘↑"),
+            ("shortcuts.next_command", "⌘↓"),
+            ("shortcuts.last_error", "⌘⇧E"),
+            ("shortcuts.explain", "⌘⌥E"),
+            ("shortcuts.rerun", "⌘⌥R"),
+            ("shortcuts.copy_output", "⌘⇧C"),
+            ("shortcuts.copy_command", "⌘⌥C"),
+            ("shortcuts.find", "⌘F"),
         ],
     ),
 ];
 
 const RIGHT: &[Group] = &[
     (
-        "Pestañas",
+        "shortcuts.tabs",
         &[
-            ("Nueva pestaña", "⌘T"),
-            ("Pestaña siguiente", "⌃⇥"),
-            ("Ir a la pestaña 1 a 8", "⌘1 … ⌘8"),
-            ("Cambiar el nombre", "⌘⇧R"),
-            ("Mostrar u ocultar la barra", "⌘\\"),
-            ("Cerrar pestaña", "⌘⇧W"),
+            ("shortcuts.new_tab", "⌘T"),
+            ("shortcuts.next_tab", "⌃⇥"),
+            ("shortcuts.go_tab", "⌘1 … ⌘8"),
+            ("shortcuts.rename", "⌘⇧R"),
+            ("shortcuts.toggle_tabs", "⌘\\"),
+            ("shortcuts.close_tab", "⌘⇧W"),
         ],
     ),
     (
-        "Paneles",
+        "shortcuts.panes",
         &[
-            ("Dividir a la derecha", "⌘D"),
-            ("Dividir hacia abajo", "⌘⇧D"),
-            ("Ir a otro panel", "⌘⌥ flechas"),
-            ("Cambiar el tamaño", "⌘⌃ flechas"),
-            ("Igualar paneles", "⌘⌃="),
-            ("Ampliar o reducir", "⌘⇧↩"),
-            ("Cerrar panel", "⌘W"),
+            ("shortcuts.split_right", "⌘D"),
+            ("shortcuts.split_down", "⌘⇧D"),
+            ("shortcuts.other_pane", "shortcuts.other_pane_keys"),
+            ("shortcuts.resize", "shortcuts.resize_keys"),
+            ("shortcuts.equalize", "⌘⌃="),
+            ("shortcuts.zoom", "⌘⇧↩"),
+            ("shortcuts.close_pane", "⌘W"),
         ],
     ),
     (
         "Coral",
         &[
-            ("Todas las acciones", "⌘⇧P"),
-            ("Ajustes", "⌘,"),
-            ("Temas", "⌘⌥T"),
+            ("shortcuts.all_actions", "⌘⇧P"),
+            ("shortcuts.settings", "⌘,"),
+            ("shortcuts.themes", "⌘⌥T"),
         ],
     ),
 ];
@@ -114,7 +116,7 @@ fn column(groups: &'static [Group]) -> gpui::Div {
                 .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(ui.text_muted))
-                .child(*title),
+                .child(coral_i18n::text(title)),
         );
         for (name, keys) in *rows {
             group = group.child(
@@ -124,8 +126,8 @@ fn column(groups: &'static [Group]) -> gpui::Div {
                     .justify_between()
                     .gap(px(12.0))
                     .h(px(24.0))
-                    .child(div().min_w_0().truncate().child(*name))
-                    .child(crate::workspace::kbd(keys)),
+                    .child(div().min_w_0().truncate().child(coral_i18n::text(name)))
+                    .child(crate::workspace::kbd(coral_i18n::text(keys))),
             );
         }
         col = col.child(group);
@@ -163,7 +165,7 @@ impl Render for Shortcuts {
                 div()
                     .id("shortcuts")
                     .role(gpui::Role::Dialog)
-                    .aria_label("Atajos de teclado")
+                    .aria_label(t!("shortcuts.title"))
                     .aria_description(spoken())
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
@@ -194,13 +196,13 @@ impl Render for Shortcuts {
                                     .text_size(px(15.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(ui.text_primary))
-                                    .child("Atajos de teclado"),
+                                    .child(t!("shortcuts.title")),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(rgb(ui.text_muted))
-                                    .child("esc cerrar"),
+                                    .child(t!("shortcuts.close")),
                             ),
                     )
                     .child(
@@ -226,7 +228,9 @@ mod tests {
             for (name, keys) in *rows {
                 let one = keys.starts_with('⌘') && !keys.contains(' ');
                 assert!(
-                    !one || *keys == "⌘⇧P" || palette.iter().any(|k| k == keys),
+                    !one || *keys == "⌘⇧P"
+                        || keys.starts_with("shortcuts.")
+                        || palette.iter().any(|k| k == keys),
                     "«{name}» {keys} no está en la paleta"
                 );
             }

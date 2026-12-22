@@ -4,6 +4,7 @@
 //! ↑ history all live here. The view decides when it is active and paints
 //! what [`PromptEditor::layout`] returns.
 
+use coral_i18n::t;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -168,14 +169,14 @@ impl PromptEditor {
             let q = word.chars().next().unwrap_or('"');
             return Some(Problem {
                 range: t.range,
-                text: format!("Falta cerrar la comilla {q}"),
+                text: t!("problem.quote", quote = q),
                 fix: None,
             });
         }
         if word.contains('/') {
             return Some(Problem {
                 range: t.range,
-                text: format!("No existe {word}"),
+                text: t!("problem.path", path = word),
                 fix: None,
             });
         }
@@ -190,7 +191,7 @@ impl PromptEditor {
         };
         Some(Problem {
             range: t.range,
-            text: format!("No encuentro el comando «{word}»"),
+            text: t!("problem.command", command = word),
             fix,
         })
     }
@@ -816,17 +817,17 @@ fn kind_style(kind: Option<Kind>, theme: &Theme) -> (Rgb, bool, bool) {
 /// One letter in the menu for each kind of option.
 pub fn kind_badge(k: CandKind) -> (&'static str, &'static str) {
     match k {
-        CandKind::Command => ("›", "comando"),
-        CandKind::Subcommand => ("s", "subcomando"),
-        CandKind::Flag => ("-", "opción"),
-        CandKind::File => ("f", "fichero"),
-        CandKind::Dir => ("d", "carpeta"),
-        CandKind::Branch => ("b", "rama"),
-        CandKind::Tag => ("t", "etiqueta"),
-        CandKind::Script => ("r", "script"),
-        CandKind::Target => ("m", "objetivo"),
-        CandKind::Host => ("@", "host"),
-        CandKind::Service => ("c", "servicio"),
+        CandKind::Command => ("›", t!("kind.command")),
+        CandKind::Subcommand => ("s", t!("kind.subcommand")),
+        CandKind::Flag => ("-", t!("kind.flag")),
+        CandKind::File => ("f", t!("kind.file")),
+        CandKind::Dir => ("d", t!("kind.dir")),
+        CandKind::Branch => ("b", t!("kind.branch")),
+        CandKind::Tag => ("t", t!("kind.tag")),
+        CandKind::Script => ("r", t!("kind.script")),
+        CandKind::Target => ("m", t!("kind.target")),
+        CandKind::Host => ("@", t!("kind.host")),
+        CandKind::Service => ("c", t!("kind.service")),
     }
 }
 
@@ -917,6 +918,7 @@ mod tests {
 
     #[test]
     fn a_red_underline_says_why_and_fixes_it() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         let mut e = editor();
         e.commands = Arc::new(CommandSet::new(
             ["docker", "git", "dockerd", "ls"].map(String::from),

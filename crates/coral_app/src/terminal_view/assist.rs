@@ -5,6 +5,7 @@
 //! Local guesses (project files, history) come first and cost nothing;
 //! Claude is only asked when you ask, and every request shows what was sent.
 
+use coral_i18n::{t, tn};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -24,12 +25,33 @@ pub(super) struct Assist {
     /// Folders whose card was shown already this session.
     seen: HashSet<PathBuf>,
     pub panel: Option<Panel>,
-    /// Where the grey hint on an empty prompt comes from.
+    /// Where the grey hint on an empty prompt comes from: the name of its
+    /// text in the catalog.
     pub next_source: Option<&'static str>,
     last_block: u64,
     watched_dir: Option<PathBuf>,
     detect_task: Option<gpui::Task<()>>,
     ai_task: Option<gpui::Task<()>>,
+}
+
+impl Assist {
+    /// Writes the project card again after a change of language. What an AI
+    /// answered stays as it came.
+    pub(super) fn translate(&mut self) {
+        if let Some((dir, steps, title)) = &mut self.project
+            && let Some(p) = coral_project::detect(dir)
+        {
+            (*steps, *title) = (p.steps, p.title);
+        }
+        let Some(card) = self.card.as_mut().filter(|c| c.receipt.is_none()) else {
+            return;
+        };
+        if card.unknown {
+            card.title = t!("assist.unknown_project").into();
+        } else if let Some(p) = coral_project::detect(&card.dir) {
+            (card.title, card.steps, card.extras) = (p.title, p.steps, p.extras);
+        }
+    }
 }
 
 pub(super) struct Card {
@@ -119,7 +141,7 @@ impl TerminalView {
             .collect();
         if let Some((host, dir)) = &self.editor.remote {
             return coral_ai::Context {
-                cwd: format!("{host}:{dir} (por ssh)"),
+                cwd: t!("assist.ssh_place", place = format!("{host}:{dir}")),
                 project: None,
                 recent_commands: recent,
             };
@@ -185,7 +207,7 @@ impl TerminalView {
         let cwd = self.editor.cwd.to_string_lossy().into_owned();
         if let Some(n) = coral_editor::predict::next_command(&recent, last, Some(&cwd)) {
             self.editor.next = Some(n);
-            self.assist.next_source = Some("lo que sueles ejecutar después");
+            self.assist.next_source = Some("assist.next_usual");
             return;
         }
         self.editor.next = None;
@@ -197,7 +219,7 @@ impl TerminalView {
                 .find(|s| !self.assist.ran.contains(s.command.trim()) && s.command != last)
         {
             self.editor.next = Some(s.command.clone());
-            self.assist.next_source = Some("siguiente paso del proyecto");
+            self.assist.next_source = Some("assist.next_project");
         }
     }
 
@@ -256,14 +278,14 @@ impl TerminalView {
                             && let Some(s) = first
                         {
                             v.editor.next = Some(s.command);
-                            v.assist.next_source = Some("primer paso del proyecto");
+                            v.assist.next_source = Some("assist.first_project");
                         }
                     }
                 } else if unknown && show_card && v.config.ai.enabled {
                     v.assist.seen.insert(dir.clone());
                     v.assist.card = Some(Card {
                         dir: dir.clone(),
-                        title: "No reconozco este proyecto".into(),
+                        title: t!("assist.unknown_project").into(),
                         sources: Vec::new(),
                         steps: Vec::new(),
                         extras: Vec::new(),
@@ -317,16 +339,13 @@ impl TerminalView {
                     }
                     None => Card {
                         dir: dir.clone(),
-                        title: "No reconozco este proyecto".into(),
+                        title: t!("assist.unknown_project").into(),
                         sources: Vec::new(),
                         steps: Vec::new(),
                         extras: Vec::new(),
                         unknown: true,
                         loading: false,
-                        error: (!readme).then(|| {
-                            "No hay package.json, Cargo.toml, README ni nada que me diga qué es."
-                                .to_owned()
-                        }),
+                        error: (!readme).then(|| t!("assist.unknown_project_text").to_owned()),
                         receipt: None,
                     },
                 });
@@ -430,9 +449,9 @@ impl TerminalView {
                 self.assist.card = None;
                 self.assist.panel = Some(Panel::Answer {
                     title: question,
-                    body: "La carpeta que más usas que coincide. Pulsa ↩ para ir.".into(),
+                    body: t!("assist.jump").into(),
                     command: Some(cmd),
-                    footer: "Desde tu historial, sin IA".into(),
+                    footer: t!("assist.jump_source").into(),
                     local: true,
                 });
                 self.editor_touched();
@@ -499,9 +518,7 @@ impl TerminalView {
             _ => &self.editor.cwd,
         };
         let stop = if !self.config.ai.enabled {
-            Some(AiError::Setup(
-                "La IA está desactivada. Actívala en Ajustes (⌘,), en la sección IA.".into(),
-            ))
+            Some(AiError::Setup(t!("assist.disabled").into()))
         } else if coral_ai::is_excluded(&settings, dir) {
             Some(AiError::Excluded)
         } else {
@@ -526,7 +543,7 @@ impl TerminalView {
             self.assist.card = None;
             self.assist.panel = Some(Panel::Thinking {
                 title: job.title.clone(),
-                detail: "Preparando la pregunta…".into(),
+                detail: t!("assist.preparing").into(),
             });
         }
         let check = cx.background_spawn(async move { coral_ai::ready(&settings) });
@@ -597,8 +614,8 @@ impl TerminalView {
         self.assist.panel = Some(Panel::Thinking {
             title: title.clone(),
             detail: match ask {
-                Ask::Explain => format!("{} está leyendo la salida…", reader(settings.provider)),
-                _ => format!("Preguntando a {}…", settings.provider.label()),
+                Ask::Explain => t!("assist.reading_output", who = reader(settings.provider)),
+                _ => t!("assist.asking", who = settings.provider.label()),
             },
         });
         let explain = ask == Ask::Explain;
@@ -645,7 +662,7 @@ impl TerminalView {
         };
         let job = Job {
             ask: Ask::Explain,
-            title: format!("Por qué falló «{}»", one_line(&b.command, 60)),
+            title: t!("assist.why", command = one_line(&b.command, 60)),
             prompt: coral_ai::explain_prompt(&self.ai_context(), &failure),
         };
         self.selected_block = None;
@@ -670,8 +687,8 @@ impl TerminalView {
             Some(b) => self.explain_block(&b, cx),
             None => {
                 self.assist.panel = Some(Panel::Error {
-                    title: "Explicar error".into(),
-                    message: "No hay ningún comando fallido en esta pestaña.".into(),
+                    title: t!("assist.explain").into(),
+                    message: t!("assist.nothing_failed").into(),
                 });
                 cx.notify();
             }
@@ -742,7 +759,10 @@ impl TerminalView {
                     Ok(g) => {
                         card.title = g.title.clone();
                         card.unknown = false;
-                        card.sources = vec!["el README".into(), "los archivos de la raíz".into()];
+                        card.sources = vec![
+                            t!("assist.the_readme").into(),
+                            t!("assist.the_files").into(),
+                        ];
                         card.steps = g
                             .steps
                             .iter()
@@ -757,7 +777,7 @@ impl TerminalView {
                             && let Some(s) = card.steps.first()
                         {
                             v.editor.next = Some(s.command.clone());
-                            v.assist.next_source = Some("primer paso según la IA");
+                            v.assist.next_source = Some("assist.first_ai");
                         }
                     }
                     Err(e) => v.ai_failed(&Ask::Project(dir), String::new(), e),
@@ -822,19 +842,16 @@ impl TerminalView {
         let mono = self.config.font.family.clone();
         let mut body = div().flex().flex_col().gap(px(6.0));
         let intro = if card.unknown {
-            format!(
-                "Hay un README pero ningún archivo que conozca. {} puede leerlo y decirte cómo arrancarlo.",
-                reader(self.ai_settings().provider)
-            )
+            t!("assist.can_read", who = reader(self.ai_settings().provider))
         } else if card.receipt.is_some() {
-            format!(
-                "Según {}, que leyó el README y los nombres de archivo. Para arrancarlo:",
-                self.ai_settings().provider.label()
+            t!(
+                "assist.according",
+                who = self.ai_settings().provider.label()
             )
         } else {
-            format!(
-                "Lo deduje de {}. Para arrancarlo:",
-                coral_project::join_es(
+            t!(
+                "assist.deduced",
+                files = coral_i18n::join(
                     &card
                         .sources
                         .iter()
@@ -855,7 +872,7 @@ impl TerminalView {
                         "{}, {}{}",
                         s.command,
                         s.note,
-                        if ran { ", hecho" } else { "" }
+                        if ran { t!("assist.done") } else { "" }
                     )))
                     .aria_keyshortcuts(format!("Control+{}", i + 1))
                     .flex()
@@ -914,7 +931,7 @@ impl TerminalView {
                 div()
                     .text_size(px(12.0))
                     .text_color(rgb(ui.text_muted))
-                    .child("También:"),
+                    .child(t!("assist.also")),
             );
             for (i, s) in card.extras.iter().enumerate().take(EXTRAS) {
                 let cmd = s.command.clone();
@@ -945,7 +962,7 @@ impl TerminalView {
                 button_primary(
                     "proj-ask",
                     if card.loading {
-                        "Leyendo el README…"
+                        t!("assist.reading_readme")
                     } else {
                         ask_label(self.ai_settings().provider)
                     },
@@ -957,14 +974,12 @@ impl TerminalView {
         }
         let why = match (&card.receipt, card.unknown) {
             (Some(rc), _) => receipt_line(rc),
-            (None, true) => {
-                "⌃1 para preguntar. Enviaría los nombres de archivo y el inicio del README, sin secretos".into()
-            }
-            (None, false) => format!(
-                "Pulsa un paso, o {}, para llevarlo al editor · esc cerrar",
-                match card.steps.len() + card.extras.len().min(EXTRAS) {
+            (None, true) => t!("assist.ask_readme").into(),
+            (None, false) => t!(
+                "assist.pick_step",
+                keys = match card.steps.len() + card.extras.len().min(EXTRAS) {
                     0 | 1 => "⌃1".to_owned(),
-                    n => format!("⌃1 a ⌃{}", n.min(9)),
+                    n => t!("assist.keys", n = n.min(9)),
                 }
             ),
         };
@@ -1000,7 +1015,7 @@ impl TerminalView {
             .shadow_lg()
             .font_family(UI_FONT)
             .child(
-                close_button("proj-close", "Cerrar la tarjeta del proyecto")
+                close_button("proj-close", t!("assist.close_project"))
                     .absolute()
                     .top(px(10.0))
                     .right(px(10.0))
@@ -1061,7 +1076,7 @@ impl TerminalView {
                 title.clone(),
                 detail.clone(),
                 None,
-                "esc cancelar".into(),
+                t!("assist.esc_cancel").into(),
             ),
             Panel::Answer {
                 title,
@@ -1075,37 +1090,33 @@ impl TerminalView {
                 title.clone(),
                 body.clone(),
                 command.clone(),
-                format!("{footer} · esc cerrar"),
+                t!("assist.footer_close", footer = footer),
             ),
             Panel::Setup => {
                 let p = self.ai_settings().provider;
                 (
                     "✦",
                     ui.warning,
-                    format!("Conecta {}", p.label()),
-                    "Para usar la IA hace falta tu clave. Se pega una vez en Ajustes y se \
-                     guarda en el llavero de macOS."
-                        .into(),
+                    t!("assist.connect_to", who = p.label()),
+                    t!("assist.connect_text").into(),
                     None,
-                    "esc cerrar".into(),
+                    t!("assist.esc_close").into(),
                 )
             }
             Panel::Preview { job, host, .. } => {
                 let who = self.ai_settings().provider.label();
-                let hidden = match job.prompt.hidden {
-                    0 => String::new(),
-                    1 => " He ocultado 1 secreto.".into(),
-                    n => format!(" He ocultado {n} secretos."),
-                };
+                let mut text = t!("assist.send_text", host = host);
+                if job.prompt.hidden > 0 {
+                    text.push(' ');
+                    text.push_str(&tn!("assist.hid", job.prompt.hidden));
+                }
                 (
                     "✦",
                     ui.accent,
-                    format!("¿Envío esto a {who}?"),
-                    format!(
-                        "Va a {host} con las instrucciones fijas de Coral, y nada más.{hidden}"
-                    ),
+                    t!("assist.send_question", who = who),
+                    text,
                     None,
-                    "Se cambia en Ajustes, sección IA · esc cancelar".into(),
+                    t!("assist.send_footer").into(),
                 )
             }
             Panel::Error { title, message } => (
@@ -1114,7 +1125,7 @@ impl TerminalView {
                 title.clone(),
                 message.clone(),
                 None,
-                "esc cerrar".into(),
+                t!("assist.esc_close").into(),
             ),
         };
         // ↩ answers the panel only while nothing is typed.
@@ -1124,7 +1135,11 @@ impl TerminalView {
                 div().flex().pt(px(6.0)).child(
                     button_primary(
                         "assist-connect",
-                        if enter { "Conectar  ↩" } else { "Conectar" },
+                        if enter {
+                            t!("assist.connect_enter")
+                        } else {
+                            t!("assist.connect")
+                        },
                     )
                     .on_click(cx.listener(|v, _, _, cx| v.connect_ai(cx))),
                 ),
@@ -1139,7 +1154,7 @@ impl TerminalView {
                         div()
                             .id("assist-preview")
                             .role(gpui::Role::Document)
-                            .aria_label("Lo que se envía")
+                            .aria_label(t!("assist.what_is_sent"))
                             .aria_value(job.prompt.text.clone())
                             .max_h(px(220.0))
                             .overflow_y_scroll()
@@ -1169,7 +1184,11 @@ impl TerminalView {
                             .child(
                                 button_primary(
                                     "assist-send",
-                                    if enter { "Enviar  ↩" } else { "Enviar" },
+                                    if enter {
+                                        t!("assist.send_enter")
+                                    } else {
+                                        t!("assist.send")
+                                    },
                                 )
                                 .on_click(cx.listener(|v, _, _, cx| v.send_previewed(false, cx))),
                             )
@@ -1177,14 +1196,14 @@ impl TerminalView {
                                 button_plain(
                                     "assist-always",
                                     if enter {
-                                        "Enviar y no volver a preguntar  ⇧↩"
+                                        t!("assist.always_enter")
                                     } else {
-                                        "Enviar y no volver a preguntar"
+                                        t!("assist.always")
                                     },
                                 )
                                 .on_click(cx.listener(|v, _, _, cx| v.send_previewed(true, cx))),
                             )
-                            .child(button_plain("assist-cancel", "Cancelar").on_click(
+                            .child(button_plain("assist-cancel", t!("assist.cancel")).on_click(
                                 cx.listener(|v, _, _, cx| {
                                     v.close_panel(cx);
                                 }),
@@ -1213,7 +1232,8 @@ impl TerminalView {
             }
         );
         if let Some(c) = &command {
-            spoken.push_str(&format!(" Comando: {c}"));
+            spoken.push(' ');
+            spoken.push_str(&t!("assist.spoken_command", command = c));
         }
         let panel_box = crate::a11y::announce(div().id("assist-panel"), spoken, urgent)
             .absolute()
@@ -1288,11 +1308,11 @@ impl TerminalView {
                             .children(ask),
                     )
                     .child(
-                        close_button("assist-close", "Cerrar la respuesta").on_click(cx.listener(
-                            |v, _, _, cx| {
+                        close_button("assist-close", t!("assist.close_answer")).on_click(
+                            cx.listener(|v, _, _, cx| {
                                 v.close_panel(cx);
-                            },
-                        )),
+                            }),
+                        ),
                     ),
             )
             .child(
@@ -1314,14 +1334,18 @@ impl TerminalView {
                             div()
                                 .id("assist-use")
                                 .role(gpui::Role::Button)
-                                .aria_label("Usar el comando")
+                                .aria_label(t!("assist.use_command"))
                                 .flex_none()
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(r.icon))
                                 .text_color(rgb(ui.accent_fg))
                                 .hover(|s| s.bg(rgb(ui.bg_raised)))
-                                .child(if enter { "Usar ⌃1" } else { "Usar" })
+                                .child(if enter {
+                                    t!("assist.use_enter")
+                                } else {
+                                    t!("assist.use")
+                                })
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     v.use_step(c.clone(), cx);
                                 })),
@@ -1332,14 +1356,14 @@ impl TerminalView {
                             div()
                                 .id("assist-copy")
                                 .role(gpui::Role::Button)
-                                .aria_label("Copiar el comando")
+                                .aria_label(t!("assist.copy_command"))
                                 .flex_none()
                                 .px(px(6.0))
                                 .py(px(2.0))
                                 .rounded(px(r.icon))
                                 .text_color(rgb(ui.text_body))
                                 .hover(|s| s.bg(rgb(ui.bg_raised)).text_color(rgb(ui.text_primary)))
-                                .child("Copiar")
+                                .child(t!("assist.copy"))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(c.clone()));
                                 })),
@@ -1430,14 +1454,14 @@ impl TerminalView {
                         div()
                             .id("fix-command")
                             .role(gpui::Role::Button)
-                            .aria_label(SharedString::from(format!("Cambiar por {fix}")))
+                            .aria_label(SharedString::from(t!("assist.change_to", fix = fix)))
                             .flex()
                             .flex_none()
                             .items_center()
                             .gap(px(6.0))
                             .cursor_pointer()
                             .hover(|s| s.underline())
-                            .child("¿Quisiste decir")
+                            .child(t!("assist.did_you_mean"))
                             .child(
                                 div()
                                     .flex()
@@ -1492,7 +1516,7 @@ impl TerminalView {
                         .text_color(rgb(ui.text_body))
                         .child("→"),
                 )
-                .child(format!("aceptar · {source}")),
+                .child(t!("assist.accept", source = coral_i18n::text(source))),
         )
     }
 }
@@ -1555,16 +1579,20 @@ fn button_primary(id: &'static str, label: &'static str) -> gpui::Stateful<gpui:
 /// 0,001 $ (este mes 0,12 $)».
 fn receipt_line(r: &Receipt) -> String {
     let model = model_name(&r.model);
-    let mut s = format!("{model} · enviado: {}", coral_project::join_es(&r.sent));
-    match r.hidden {
-        0 => {}
-        1 => s.push_str(" · 1 secreto oculto"),
-        n => s.push_str(&format!(" · {n} secretos ocultos")),
+    let mut s = t!(
+        "assist.receipt",
+        model = model,
+        sent = coral_i18n::join(&r.sent)
+    );
+    if r.hidden > 0 {
+        s.push_str(" · ");
+        s.push_str(&tn!("assist.receipt_hidden", r.hidden));
     }
-    s.push_str(&format!(
-        " · {} (este mes {})",
-        coral_ai::usd(r.cost_usd),
-        coral_ai::usd(r.month_usd)
+    s.push_str(" · ");
+    s.push_str(&t!(
+        "assist.receipt_cost",
+        cost = coral_ai::usd(r.cost_usd),
+        month = coral_ai::usd(r.month_usd)
     ));
     s
 }
@@ -1581,11 +1609,11 @@ fn reader(p: coral_ai::Provider) -> String {
 fn ask_label(p: coral_ai::Provider) -> &'static str {
     use coral_ai::Provider::*;
     match p {
-        Anthropic => "Preguntar a Claude",
-        OpenAi => "Preguntar a OpenAI",
-        Gemini => "Preguntar a Gemini",
-        Compatible => "Preguntar a la IA",
-        Ollama => "Preguntar a Ollama",
+        Anthropic => t!("assist.ask_claude"),
+        OpenAi => t!("assist.ask_openai"),
+        Gemini => t!("assist.ask_gemini"),
+        Compatible => t!("assist.ask_ai"),
+        Ollama => t!("assist.ask_ollama"),
     }
 }
 
@@ -1606,11 +1634,11 @@ fn answer_body(explanation: &str, ask: &Ask, placed: Option<bool>) -> String {
     let next = match (placed, ask) {
         (None, _) => return explanation.to_owned(),
         (Some(true), Ask::Question | Ask::Project(_)) => {
-            "Revisa el comando y pulsa ↩ para ejecutarlo."
+            t!("assist.review")
         }
-        (Some(true), Ask::Explain) => "El arreglo ya está en el editor: revísalo y pulsa ↩.",
+        (Some(true), Ask::Explain) => t!("assist.fix_ready"),
         (Some(false), _) => {
-            "No he tocado lo que tienes en el editor: pulsa «Usar» cuando quieras este comando."
+            t!("assist.untouched")
         }
     };
     format!("{explanation} {next}")
@@ -1662,6 +1690,7 @@ mod tests {
 
     #[test]
     fn answers_say_where_the_command_went() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         assert_eq!(answer_body("Es así.", &Ask::Explain, None), "Es así.");
         let placed = answer_body("Falta un permiso.", &Ask::Explain, Some(true));
         assert!(placed.ends_with("El arreglo ya está en el editor: revísalo y pulsa ↩."));
@@ -1671,6 +1700,7 @@ mod tests {
 
     #[test]
     fn receipts_say_what_was_sent() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         let r = Receipt {
             model: "claude-haiku-5-5".into(),
             cost_usd: 0.0004,

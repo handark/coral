@@ -1,5 +1,6 @@
 //! ⌘⇧P command palette: every action, searchable, with its shortcut.
 
+use coral_i18n::{t, tn};
 use gpui::{
     Action, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, ScrollEvent,
     SharedString, Window, div, prelude::*, px,
@@ -25,7 +26,7 @@ struct Command {
 }
 
 macro_rules! cmd {
-    ($name:literal, $keys:literal, $action:expr) => {
+    ($name:expr, $keys:literal, $action:expr) => {
         Command {
             name: $name.into(),
             keys: $keys.into(),
@@ -55,7 +56,7 @@ fn ssh_commands() -> Vec<Command> {
                 );
             }
             Command {
-                name: format!("Conectar por SSH a {}", h.label).into(),
+                name: t!("action.ssh", host = h.label).into(),
                 keys: h.detail.into(),
                 action: Box::new(move || Box::new(act::ConnectSsh { args: args.clone() })),
             }
@@ -65,53 +66,57 @@ fn ssh_commands() -> Vec<Command> {
 
 fn commands() -> Vec<Command> {
     vec![
-        cmd!("Nueva pestaña", "⌘T", act::NewTab),
-        cmd!("Nueva ventana", "⌘N", act::NewWindow),
-        cmd!("Dividir a la derecha", "⌘D", act::SplitRight),
-        cmd!("Dividir hacia abajo", "⌘⇧D", act::SplitDown),
-        cmd!("Cerrar panel", "⌘W", act::ClosePane),
-        cmd!("Cerrar pestaña", "⌘⇧W", act::CloseTab),
-        cmd!("Cambiar el nombre de la pestaña", "⌘⇧R", act::RenameTab),
-        cmd!("Pestaña siguiente", "⌃⇥", act::NextTab),
-        cmd!("Pestaña anterior", "⌃⇧⇥", act::PreviousTab),
-        cmd!("Panel siguiente", "⌘]", act::FocusNextPane),
-        cmd!("Panel anterior", "⌘[", act::FocusPreviousPane),
-        cmd!("Ir al panel de la izquierda", "⌘⌥←", act::FocusLeft),
-        cmd!("Ir al panel de la derecha", "⌘⌥→", act::FocusRight),
-        cmd!("Ir al panel de arriba", "⌘⌥↑", act::FocusUp),
-        cmd!("Ir al panel de abajo", "⌘⌥↓", act::FocusDown),
-        cmd!("Agrandar panel hacia la izquierda", "⌘⌃←", act::GrowLeft),
-        cmd!("Agrandar panel hacia la derecha", "⌘⌃→", act::GrowRight),
-        cmd!("Agrandar panel hacia arriba", "⌘⌃↑", act::GrowUp),
-        cmd!("Agrandar panel hacia abajo", "⌘⌃↓", act::GrowDown),
-        cmd!("Igualar paneles", "⌘⌃=", act::EqualizePanes),
-        cmd!("Ampliar o reducir panel", "⌘⇧↩", act::ToggleZoomPane),
-        cmd!("Mostrar u ocultar pestañas", "⌘\\", act::ToggleSidebar),
-        cmd!("Buscar en la salida", "⌘F", act::Find),
-        cmd!("Copiar selección", "⌘C", act::Copy),
-        cmd!("Pegar", "⌘V", act::Paste),
-        cmd!("Seleccionar todo", "⌘A", act::SelectAll),
-        cmd!("Ir al principio del historial", "⌘↖", act::ScrollToTop),
-        cmd!("Ir al final del historial", "⌘↘", act::ScrollToBottom),
-        cmd!("Comando anterior", "⌘↑", act::PreviousBlock),
-        cmd!("Comando siguiente", "⌘↓", act::NextBlock),
-        cmd!("Ir al último error", "⌘⇧E", act::GoToLastError),
-        cmd!("Copiar salida del comando", "⌘⇧C", act::CopyBlockOutput),
-        cmd!("Explicar el último error con IA", "⌘⌥E", act::ExplainError),
-        cmd!("Cómo arranco este proyecto", "", act::ShowProject),
-        cmd!("Conectar la IA", "", act::SetupAiKey),
-        cmd!("Copiar el comando", "⌘⌥C", act::CopyBlockCommand),
-        cmd!("Repetir el comando", "⌘⌥R", act::RerunBlock),
-        cmd!("Aumentar texto", "⌘+", act::IncreaseFontSize),
-        cmd!("Reducir texto", "⌘-", act::DecreaseFontSize),
-        cmd!("Tamaño real del texto", "⌘0", act::ResetFontSize),
-        cmd!("Ajustes", "⌘,", act::OpenSettings),
-        cmd!("Abrir config.toml", "", act::OpenConfig),
-        cmd!("Cambiar tema", "⌘⌥T", act::SelectTheme),
-        cmd!("Atajos de teclado", "⌘/", act::ShowShortcuts),
-        cmd!("Pantalla completa", "⌘⌃F", act::ToggleFullScreen),
-        cmd!("Minimizar ventana", "⌘M", act::Minimize),
-        cmd!("Salir de Coral", "⌘Q", act::Quit),
+        cmd!(t!("action.new_tab"), "⌘T", act::NewTab),
+        cmd!(t!("action.new_window"), "⌘N", act::NewWindow),
+        cmd!(t!("action.split_right"), "⌘D", act::SplitRight),
+        cmd!(t!("action.split_down"), "⌘⇧D", act::SplitDown),
+        cmd!(t!("action.close_pane"), "⌘W", act::ClosePane),
+        cmd!(t!("action.close_tab"), "⌘⇧W", act::CloseTab),
+        cmd!(t!("action.rename_tab"), "⌘⇧R", act::RenameTab),
+        cmd!(t!("action.next_tab"), "⌃⇥", act::NextTab),
+        cmd!(t!("action.previous_tab"), "⌃⇧⇥", act::PreviousTab),
+        cmd!(t!("action.next_pane"), "⌘]", act::FocusNextPane),
+        cmd!(t!("action.previous_pane"), "⌘[", act::FocusPreviousPane),
+        cmd!(t!("action.pane_left"), "⌘⌥←", act::FocusLeft),
+        cmd!(t!("action.pane_right"), "⌘⌥→", act::FocusRight),
+        cmd!(t!("action.pane_up"), "⌘⌥↑", act::FocusUp),
+        cmd!(t!("action.pane_down"), "⌘⌥↓", act::FocusDown),
+        cmd!(t!("action.grow_left"), "⌘⌃←", act::GrowLeft),
+        cmd!(t!("action.grow_right"), "⌘⌃→", act::GrowRight),
+        cmd!(t!("action.grow_up"), "⌘⌃↑", act::GrowUp),
+        cmd!(t!("action.grow_down"), "⌘⌃↓", act::GrowDown),
+        cmd!(t!("action.equalize"), "⌘⌃=", act::EqualizePanes),
+        cmd!(t!("action.zoom_pane"), "⌘⇧↩", act::ToggleZoomPane),
+        cmd!(t!("action.toggle_tabs"), "⌘\\", act::ToggleSidebar),
+        cmd!(t!("action.find_output"), "⌘F", act::Find),
+        cmd!(t!("action.copy_selection"), "⌘C", act::Copy),
+        cmd!(t!("action.paste"), "⌘V", act::Paste),
+        cmd!(t!("action.select_all"), "⌘A", act::SelectAll),
+        cmd!(t!("action.history_top"), "⌘↖", act::ScrollToTop),
+        cmd!(t!("action.history_bottom"), "⌘↘", act::ScrollToBottom),
+        cmd!(t!("action.previous_command"), "⌘↑", act::PreviousBlock),
+        cmd!(t!("action.next_command"), "⌘↓", act::NextBlock),
+        cmd!(t!("action.last_error"), "⌘⇧E", act::GoToLastError),
+        cmd!(
+            t!("action.copy_command_output"),
+            "⌘⇧C",
+            act::CopyBlockOutput
+        ),
+        cmd!(t!("action.explain_last"), "⌘⌥E", act::ExplainError),
+        cmd!(t!("action.project"), "", act::ShowProject),
+        cmd!(t!("action.connect_ai"), "", act::SetupAiKey),
+        cmd!(t!("action.copy_command"), "⌘⌥C", act::CopyBlockCommand),
+        cmd!(t!("action.rerun"), "⌘⌥R", act::RerunBlock),
+        cmd!(t!("action.bigger"), "⌘+", act::IncreaseFontSize),
+        cmd!(t!("action.smaller"), "⌘-", act::DecreaseFontSize),
+        cmd!(t!("action.actual_size"), "⌘0", act::ResetFontSize),
+        cmd!(t!("action.settings"), "⌘,", act::OpenSettings),
+        cmd!(t!("action.open_config"), "", act::OpenConfig),
+        cmd!(t!("action.theme"), "⌘⌥T", act::SelectTheme),
+        cmd!(t!("action.shortcuts"), "⌘/", act::ShowShortcuts),
+        cmd!(t!("action.full_screen"), "⌘⌃F", act::ToggleFullScreen),
+        cmd!(t!("action.minimize"), "⌘M", act::Minimize),
+        cmd!(t!("action.quit"), "⌘Q", act::Quit),
     ]
 }
 
@@ -339,12 +344,9 @@ impl Render for Palette {
         self.selected = self.selected.min(matches.len().saturating_sub(1));
         // Scrolling may leave the selection off screen; only keep in range.
         self.top = self.top.min(matches.len().saturating_sub(VISIBLE));
-        let count: SharedString = match matches.len() {
-            1 => "1 acción".into(),
-            n => format!("{n} acciones").into(),
-        };
+        let count: SharedString = tn!("palette.count", matches.len()).into();
         let query: SharedString = if self.query.is_empty() {
-            "Escribe una acción…".into()
+            t!("palette.placeholder").into()
         } else {
             self.query.clone().into()
         };
@@ -413,7 +415,7 @@ impl Render for Palette {
                 div()
                     .id("palette")
                     .role(gpui::Role::Dialog)
-                    .aria_label("Paleta de comandos")
+                    .aria_label(t!("palette.name"))
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
                     .on_action(cx.listener(|p, _: &act::Paste, _, cx| p.paste(cx)))
@@ -466,7 +468,7 @@ impl Render for Palette {
                                 .py(px(12.0))
                                 .text_size(px(13.0))
                                 .text_color(rgb(ui.text_muted))
-                                .child("Ninguna acción coincide. Prueba con otra palabra."),
+                                .child(t!("palette.empty")),
                         )
                     })
                     .child(list),

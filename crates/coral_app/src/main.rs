@@ -22,6 +22,7 @@ mod theme_picker;
 mod themes;
 mod workspace;
 
+use coral_i18n::{Lang, t};
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -41,50 +42,12 @@ use crate::workspace::{Workspace, background_for};
 
 /// The config file as TOML with every option and its default, for ⌘, when
 /// the user has none yet.
-const CONFIG_TEMPLATE: &str = r#"# Coral: configuración. Los cambios se aplican al guardar.
-
-[font]
-family = "Menlo"      # cualquier fuente monoespaciada instalada
-size = 13
-line_height = 1.3
-
-[window]
-opacity = 0.94        # 0.3 a 1.0
-blur = true
-padding = 12
-sidebar = true
-recent_folders = true # las últimas carpetas en cada pestaña nueva
-
-[cursor]
-shape = "block"       # block, bar o underline
-blink = false
-
-[terminal]
-scrollback = 10000    # líneas
-shell = ""            # vacío: tu $SHELL
-copy_on_select = false
-option_as_meta = false  # true: Option envía Meta (ESC) en vez de @ # | [ ] { }
-shell_integration = true  # bloques, código de salida y carpeta (no toca tus dotfiles)
-editor = true             # editor propio en el prompt: colores, Tab, sugerencias y Ctrl+R
-ssh_integration = true    # bloques y editor también dentro de `ssh` (no instala nada en el servidor)
-
-[theme]
-name = "Coral Dark"   # ⌘⌥T elige con vista previa; vale cualquier tema de Ghostty o Warp
-# Claro u oscuro según macOS (en vez de name):
-# light = "Coral Light"
-# dark = "Coral Dark"
-
-[ai]
-enabled = true
-provider = "anthropic"  # anthropic, openai, gemini, openai-compatible u ollama
-fast_model = ""         # vacío: el habitual del proveedor (# pregunta y proyectos)
-smart_model = ""        # vacío: el habitual del proveedor (Explicar errores)
-monthly_limit_usd = 5.0
-confirm_send = true     # enseña lo que se envía antes de cada pregunta
-# OpenRouter, Groq, LM Studio y otros: provider = "openai-compatible" y su dirección
-# base_url = "https://openrouter.ai/api/v1"
-# Ollama usa el primer modelo instalado si no eliges ninguno; nada sale de tu Mac.
-"#;
+fn config_template(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => include_str!("../assets/config/en.toml"),
+        Lang::Es => include_str!("../assets/config/es.toml"),
+    }
+}
 
 fn open_workspace(
     config: Rc<Config>,
@@ -163,7 +126,7 @@ fn save_session(cx: &mut App) {
         .filter_map(|w| w.read(cx).ok().map(|ws| ws.snapshot(cx)))
         .collect();
     if let Err(e) = session_store::save(&session_store::default_path(), windows) {
-        eprintln!("coral: no pude guardar la sesión: {e}");
+        eprintln!("{}", t!("log.session", error = e));
     }
 }
 
@@ -231,17 +194,33 @@ pub fn ensure_config_file() -> std::path::PathBuf {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(&path, CONFIG_TEMPLATE);
+        let _ = std::fs::write(&path, config_template(coral_i18n::current()));
     }
     path
 }
 
+/// Uses the language config.toml asks for. Whether it changed.
+fn sync_language(config: &Config) -> bool {
+    use coral_config::Language;
+    let lang = match config.general.language {
+        Language::Auto => coral_i18n::system(),
+        Language::Es => Lang::Es,
+        Language::En => Lang::En,
+    };
+    let changed = lang != coral_i18n::current();
+    coral_i18n::set(lang);
+    changed
+}
+
 fn main() {
+    // The Mac's language first: reading config.toml may end in a message.
+    coral_i18n::set(coral_i18n::system());
     let path = coral_config::default_path();
     let (config, config_error) = match Config::load(&path) {
         Ok(c) => (c, None),
         Err(e) => (Config::default(), Some(e)),
     };
+    sync_language(&config);
     let restore = session_store::load(&session_store::default_path());
     history::init();
 
@@ -327,6 +306,11 @@ fn main() {
             while let Some(result) = rx.next().await {
                 cx.update(|cx| {
                     if let Ok(c) = &result {
+                        // Before anything draws or makes texts again.
+                        if sync_language(c) {
+                            cx.set_menus(act::menus());
+                            cx.refresh_windows();
+                        }
                         cx.set_global(CurrentConfig(Rc::new(c.clone())));
                     }
                     let missing = if result.is_ok() {
@@ -442,7 +426,7 @@ fn main() {
                                 let _ = w
                                     .update(cx, |_, window, cx| window.dispatch_action(action, cx));
                             }
-                            Err(e) => eprintln!("coral: acción desconocida {name}: {e}"),
+                            Err(e) => eprintln!("{}", t!("log.action", name = name, error = e)),
                         }
                     });
                 }
@@ -466,4 +450,17 @@ fn main() {
             cx.activate(true);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_config_template_is_the_defaults_in_every_language() {
+        for lang in Lang::ALL {
+            let c = Config::parse(config_template(lang)).unwrap();
+            assert_eq!(c, Config::default(), "{lang:?}");
+        }
+    }
 }

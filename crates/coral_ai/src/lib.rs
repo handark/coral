@@ -15,6 +15,7 @@ pub mod provider;
 pub mod redact;
 pub mod usage;
 
+use coral_i18n::{t, tn};
 use std::path::Path;
 use std::time::Duration;
 
@@ -102,29 +103,25 @@ pub enum AiError {
 impl std::fmt::Display for AiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AiError::NoKey(p) => write!(f, "Falta tu API key de {}", p.label()),
+            AiError::NoKey(p) => write!(f, "{}", t!("ai.no_key", who = p.label())),
             AiError::Setup(m) => write!(f, "{m}"),
             AiError::OverBudget { spent, limit } => write!(
                 f,
-                "Llegaste al límite de este mes ({} de {})",
-                usd(*spent),
-                usd(*limit)
+                "{}",
+                t!("ai.over_budget", spent = usd(*spent), limit = usd(*limit))
             ),
-            AiError::Excluded => write!(f, "Esta carpeta está excluida de la IA"),
+            AiError::Excluded => write!(f, "{}", t!("ai.excluded")),
             AiError::Http(m) => write!(f, "{m}"),
-            AiError::Refused => write!(f, "La IA no quiso responder a esto"),
-            AiError::BadAnswer(m) => write!(f, "Respuesta inesperada: {m}"),
+            AiError::Refused => write!(f, "{}", t!("ai.refused")),
+            AiError::BadAnswer(m) => write!(f, "{}", t!("ai.bad_answer", detail = m)),
         }
     }
 }
 
-/// `$0.0123` → «0,012 $»-style short money for the UI.
+/// Short money for the UI: «0,004 $», “$1.50”.
 pub fn usd(v: f64) -> String {
-    if v < 0.01 {
-        format!("{:.3} $", v).replace('.', ",")
-    } else {
-        format!("{:.2} $", v).replace('.', ",")
-    }
+    let digits = if v < 0.01 { 3 } else { 2 };
+    coral_i18n::dollars(&format!("{v:.digits$}"))
 }
 
 /// The environment variable that holds the provider's key, if any does.
@@ -190,20 +187,18 @@ pub fn key_source(provider: Provider) -> KeySource {
 /// see.
 pub fn save_key(provider: Provider, key: &str) -> Result<(), String> {
     use std::io::Write;
-    let account = provider
-        .keychain_account()
-        .ok_or("Este proveedor no usa clave")?;
+    let account = provider.keychain_account().ok_or(t!("ai.keyless"))?;
     let key = key.trim();
     if key.is_empty() {
-        return Err("Pega tu clave primero".into());
+        return Err(t!("ai.paste_first").into());
     }
     if !key
         .chars()
         .all(|c| c.is_ascii_graphic() && !"\"'\\".contains(c))
     {
-        return Err("Eso no parece una clave: tiene espacios o símbolos raros".into());
+        return Err(t!("ai.odd_key").into());
     }
-    let failed = || "No pude guardar la clave en el llavero".to_owned();
+    let failed = || t!("ai.keychain").to_owned();
     let file = keychain_file()
         .map(|f| format!(" \"{f}\""))
         .unwrap_or_default();
@@ -272,12 +267,12 @@ pub struct Context {
 
 impl Context {
     fn render(&self) -> String {
-        let mut s = format!("Sistema: macOS, zsh\nCarpeta actual: {}\n", self.cwd);
+        let mut s = t!("prompt.place", cwd = self.cwd);
         if let Some(p) = &self.project {
-            s.push_str(&format!("Proyecto: {p}\n"));
+            s.push_str(&t!("prompt.project", project = p));
         }
         if !self.recent_commands.is_empty() {
-            s.push_str("Últimos comandos:\n");
+            s.push_str(t!("prompt.recent"));
             for c in &self.recent_commands {
                 s.push_str(&format!("  {c}\n"));
             }
@@ -321,13 +316,6 @@ pub struct ProjectGuess {
     pub receipt: Receipt,
 }
 
-const SYSTEM: &str = "Eres el asistente integrado en Coral, una terminal para macOS con zsh. \
-Respondes siempre en español, breve y concreto. Los comandos que propones los revisa el \
-usuario antes de ejecutarlos: nunca los ejecutas tú. Prefiere herramientas que vienen con \
-macOS (BSD) o que el contexto muestra instaladas. No inventes rutas ni nombres que no \
-aparezcan en el contexto. En el contexto algunos valores aparecen como [oculto]: son secretos \
-que el usuario no comparte, no los pidas.";
-
 /// A question ready to send: `text` is exactly what leaves the Mac, with
 /// the secrets already hidden.
 #[derive(Clone, Debug, PartialEq)]
@@ -345,12 +333,7 @@ pub struct Prompt {
 pub fn command_prompt(ctx: &Context, ask: &str) -> Prompt {
     let ask = redact(ask);
     let ctx_text = redact(&ctx.render());
-    let user = format!(
-        "{}\nPetición: {}\n\nDevuelve un único comando de zsh (puede encadenar con && o |) \
-         y una frase que diga qué hace. Si la petición no se puede hacer con un comando, deja \
-         `command` vacío y explica por qué.",
-        ctx_text.text, ask.text
-    );
+    let user = t!("prompt.command", context = ctx_text.text, ask = ask.text);
     let schema = json!({
         "type": "object",
         "properties": {
@@ -360,12 +343,15 @@ pub fn command_prompt(ctx: &Context, ask: &str) -> Prompt {
         "required": ["command", "explanation"],
         "additionalProperties": false
     });
-    let mut sent = vec!["tu petición".to_owned(), "la carpeta".to_owned()];
+    let mut sent = vec![
+        t!("ai.sent_request").to_owned(),
+        t!("ai.sent_folder").to_owned(),
+    ];
     if !ctx.recent_commands.is_empty() {
-        sent.push(format!("{} comandos recientes", ctx.recent_commands.len()));
+        sent.push(tn!("ai.sent_commands", ctx.recent_commands.len()));
     }
     if ctx.project.is_some() {
-        sent.push("el tipo de proyecto".into());
+        sent.push(t!("ai.sent_project").into());
     }
     Prompt {
         text: user,
@@ -410,12 +396,12 @@ pub fn explain_prompt(ctx: &Context, f: &Failure) -> Prompt {
     let ctx_text = redact(&ctx.render());
     let cmd = redact(&f.command);
     let out = redact(&tail);
-    let user = format!(
-        "{}\nEl comando\n```\n{}\n```\nterminó con código {}. Final de la salida:\n```\n{}\n```\n\n\
-         Explica la causa en 2 a 4 frases, sin repetir la salida. Si un comando lo arregla, \
-         ponlo en `fixed_command` (uno solo, listo para pegar); si no, déjalo vacío y di en la \
-         explicación qué hacer.",
-        ctx_text.text, cmd.text, f.exit, out.text
+    let user = t!(
+        "prompt.explain",
+        context = ctx_text.text,
+        command = cmd.text,
+        code = f.exit,
+        output = out.text
     );
     let schema = json!({
         "type": "object",
@@ -427,12 +413,9 @@ pub fn explain_prompt(ctx: &Context, f: &Failure) -> Prompt {
         "additionalProperties": false
     });
     let sent = vec![
-        "el comando".to_owned(),
-        match lines.len().min(OUTPUT_LINES) {
-            1 => "1 línea de salida".to_owned(),
-            n => format!("{n} líneas de salida"),
-        },
-        "la carpeta".to_owned(),
+        t!("ai.sent_command").to_owned(),
+        tn!("ai.sent_output", lines.len().min(OUTPUT_LINES)),
+        t!("ai.sent_folder").to_owned(),
     ];
     Prompt {
         text: user,
@@ -464,14 +447,11 @@ pub fn project_prompt(ctx: &Context, files: &[String], readme: &str) -> Prompt {
     let readme: String = readme.chars().take(6000).collect();
     let readme = redact(&readme);
     let ctx_text = redact(&ctx.render());
-    let user = format!(
-        "{}\nArchivos en la raíz: {}\n\nREADME (inicio):\n```\n{}\n```\n\n\
-         Di qué es el proyecto en un título corto («Proyecto …») y los pasos para arrancarlo en \
-         local, como máximo 5, cada uno con un comando y una nota de 2 a 4 palabras. Solo \
-         comandos que el README o los archivos justifiquen.",
-        ctx_text.text,
-        files.join(", "),
-        readme.text
+    let user = t!(
+        "prompt.start",
+        context = ctx_text.text,
+        files = files.join(", "),
+        readme = readme.text
     );
     let schema = json!({
         "type": "object",
@@ -494,8 +474,8 @@ pub fn project_prompt(ctx: &Context, files: &[String], readme: &str) -> Prompt {
         "additionalProperties": false
     });
     let sent = vec![
-        "nombres de archivos de la raíz".to_owned(),
-        "el inicio del README".to_owned(),
+        t!("ai.sent_files").to_owned(),
+        t!("ai.sent_readme").to_owned(),
     ];
     Prompt {
         text: user,
@@ -546,16 +526,11 @@ fn ollama_model(base: &str, agent: &ureq::Agent) -> Result<String, AiError> {
     v["models"][0]["name"]
         .as_str()
         .map(str::to_owned)
-        .ok_or_else(|| {
-            AiError::Setup(
-                "Ollama no tiene ningún modelo. Descarga uno, por ejemplo `ollama pull qwen3`."
-                    .into(),
-            )
-        })
+        .ok_or_else(|| AiError::Setup(t!("ai.ollama_empty").into()))
 }
 
 fn ollama_down() -> AiError {
-    AiError::Http("Ollama no está abierto. Ábrelo o ejecuta `ollama serve`.".into())
+    AiError::Http(t!("ai.ollama_down").into())
 }
 
 /// Whether a request could be sent now: a key, an address and money left.
@@ -572,11 +547,7 @@ pub fn ready(settings: &Settings) -> Result<(), AiError> {
         return Err(AiError::NoKey(p));
     }
     if settings.base_url().is_empty() {
-        return Err(AiError::Setup(
-            "Falta la dirección de tu proveedor, por ejemplo https://openrouter.ai/api/v1. \
-             Ponla en Ajustes, en la sección IA."
-                .into(),
-        ));
+        return Err(AiError::Setup(t!("ai.no_address").into()));
     }
     Ok(())
 }
@@ -613,9 +584,7 @@ fn ask_json(settings: &Settings, prompt: &Prompt) -> Result<(Value, Receipt), Ai
         model = match p {
             Provider::Ollama => ollama_model(&base, &agent)?,
             _ => {
-                return Err(AiError::Setup(
-                    "Falta el modelo: escríbelo en Ajustes, en la sección IA.".into(),
-                ));
+                return Err(AiError::Setup(t!("ai.no_model").into()));
             }
         };
     }
@@ -626,7 +595,7 @@ fn ask_json(settings: &Settings, prompt: &Prompt) -> Result<(Value, Receipt), Ai
             base_url: &base,
             key: key.as_deref(),
             model: &model,
-            system: SYSTEM,
+            system: t!("prompt.system"),
             user: &prompt.text,
             schema: &prompt.schema,
             attempt,
@@ -641,17 +610,14 @@ fn ask_json(settings: &Settings, prompt: &Prompt) -> Result<(Value, Receipt), Ai
             Ok(r) => r,
             Err(_) if p == Provider::Ollama => return Err(ollama_down()),
             Err(e) => {
-                return Err(AiError::Http(format!(
-                    "Sin conexión con {}: {e}",
-                    p.label()
-                )));
+                return Err(AiError::Http(t!("ai.offline", who = p.label(), error = e)));
             }
         };
         let status = resp.status().as_u16();
         let v: Value = resp
             .body_mut()
             .read_json()
-            .map_err(|e| AiError::Http(format!("Respuesta ilegible ({status}): {e}")))?;
+            .map_err(|e| AiError::Http(t!("ai.unreadable", status = status, error = e)))?;
         // A 400 is often a server that does not take the strict schema:
         // try the next, looser shape.
         if status == 400 && attempt + 1 < provider::attempts(p) {
@@ -668,7 +634,7 @@ fn ask_json(settings: &Settings, prompt: &Prompt) -> Result<(Value, Receipt), Ai
             return Err(AiError::Refused);
         }
         if reply.truncated {
-            return Err(AiError::BadAnswer("respuesta cortada".into()));
+            return Err(AiError::BadAnswer(t!("ai.cut").into()));
         }
         let parsed = provider::extract_json(&reply.text)
             .ok_or_else(|| AiError::BadAnswer(one_line(&reply.text)))?;
@@ -689,7 +655,7 @@ fn ask_json(settings: &Settings, prompt: &Prompt) -> Result<(Value, Receipt), Ai
 fn one_line(s: &str) -> String {
     let first: String = s.lines().next().unwrap_or("").chars().take(80).collect();
     if first.is_empty() {
-        "vacía".into()
+        t!("ai.empty").into()
     } else {
         first
     }
@@ -752,8 +718,12 @@ mod tests {
 
     #[test]
     fn money_is_short() {
+        coral_i18n::set_for_thread(coral_i18n::Lang::Es);
         assert_eq!(usd(0.0042), "0,004 $");
         assert_eq!(usd(1.5), "1,50 $");
+        coral_i18n::set_for_thread(coral_i18n::Lang::En);
+        assert_eq!(usd(0.0042), "$0.004");
+        assert_eq!(usd(1.5), "$1.50");
     }
 
     #[test]

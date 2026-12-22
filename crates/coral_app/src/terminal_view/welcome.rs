@@ -1,5 +1,6 @@
 //! A new tab asks where to work: the folders used last, one key away.
 
+use coral_i18n::t;
 use std::path::{Path, PathBuf};
 
 use coral_editor::suggest::Past;
@@ -152,9 +153,9 @@ impl TerminalView {
                 .map_or_else(|| place.clone(), |n| n.to_string_lossy().into_owned());
             let mut spoken = format!("{name}, {place}");
             if let Some(b) = &f.branch {
-                spoken.push_str(&format!(", rama {b}"));
+                spoken.push_str(&t!("welcome.branch", branch = b));
             }
-            spoken.push_str(&format!(", último comando: {}", f.last));
+            spoken.push_str(&t!("welcome.last", command = f.last));
             list = list.child(
                 div()
                     .id(("folder", i))
@@ -230,7 +231,7 @@ impl TerminalView {
             div()
                 .id("welcome")
                 .role(gpui::Role::Group)
-                .aria_label("Carpetas recientes")
+                .aria_label(t!("welcome.name"))
                 .absolute()
                 .top(top)
                 .left(px(4.0))
@@ -252,12 +253,12 @@ impl TerminalView {
                                 .text_size(px(16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(ui.text_primary))
-                                .child("¿Dónde trabajas ahora?"),
+                                .child(t!("welcome.title")),
                         )
                         .child(
                             div()
                                 .text_color(rgb(ui.text_muted))
-                                .child("Escribe un comando o vuelve a una carpeta reciente."),
+                                .child(t!("welcome.text")),
                         ),
                 )
                 .child(list),

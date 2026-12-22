@@ -11,6 +11,7 @@ name = "coral"
 path = "src/main.rs"
 
 [dependencies]
+coral_i18n.workspace = true
 coral_theme.workspace = true
 coral_vt.workspace = true
 coral_terminal.workspace = true

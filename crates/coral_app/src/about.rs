@@ -2,6 +2,7 @@
 //! The GPL asks interactive programs to show these notices, and Coral's
 //! additional terms ask modified versions to keep this attribution.
 
+use coral_i18n::t;
 use gpui::{
     Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, Window, div,
     prelude::*, px,
@@ -104,7 +105,7 @@ impl Render for About {
                 div()
                     .id("about")
                     .role(gpui::Role::Dialog)
-                    .aria_label("Acerca de Coral")
+                    .aria_label(t!("about.name"))
                     .track_focus(&self.focus)
                     .tab_group()
                     .on_key_down(cx.listener(Self::on_key))
@@ -163,31 +164,32 @@ impl Render for About {
                                     .child("Coral"),
                             )
                             .child(
-                                div()
-                                    .text_color(rgb(ui.text_muted))
-                                    .child(format!("Versión {}", env!("CARGO_PKG_VERSION"))),
+                                div().text_color(rgb(ui.text_muted)).child(t!(
+                                    "about.version",
+                                    version = env!("CARGO_PKG_VERSION")
+                                )),
                             ),
                     )
                     .child(div().child(format!("© {YEAR} {AUTHOR}")))
-                    .child(div().text_center().text_color(rgb(ui.text_muted)).child(
-                        "Software libre bajo la licencia GPL-3.0-only, con términos \
-                                 adicionales: las versiones modificadas conservan esta \
-                                 atribución y usan otro nombre e icono. Se ofrece sin \
-                                 ninguna garantía.",
-                    ))
+                    .child(
+                        div()
+                            .text_center()
+                            .text_color(rgb(ui.text_muted))
+                            .child(t!("about.legal")),
+                    )
                     .child(
                         div()
                             .flex()
                             .gap(px(18.0))
-                            .child(link("about-repo", "Código fuente", REPO.into()))
+                            .child(link("about-repo", t!("about.source"), REPO.into()))
                             .child(link(
                                 "about-license",
-                                "Licencia",
+                                t!("about.license"),
                                 format!("{REPO}/blob/main/LICENSE"),
                             ))
                             .child(link(
                                 "about-third",
-                                "Licencias de terceros",
+                                t!("about.third_party"),
                                 third_party_url(),
                             )),
                     ),
