@@ -72,6 +72,14 @@ impl TerminalView {
         self.welcome.iter().filter(|f| f.dir != self.editor.cwd)
     }
 
+    /// Puts the folders away for good, found already or not. Sending a command
+    /// has to do it: the line empties at once but the shell takes a moment to
+    /// say the command started, and the folders would flash in between.
+    pub(super) fn dismiss_welcome(&mut self) {
+        self.welcome.clear();
+        self._welcome_task = None;
+    }
+
     /// Whether the folders are on screen now. The first command run here, or
     /// Esc, puts them away for good.
     fn welcome_open(&self) -> bool {
@@ -97,7 +105,7 @@ impl TerminalView {
             return false;
         }
         if key == "escape" {
-            self.welcome.clear();
+            self.dismiss_welcome();
             cx.notify();
             return true;
         }
@@ -113,7 +121,7 @@ impl TerminalView {
             return;
         };
         self.run_at_prompt = Some(coral_editor::predict::cd_command(&f.dir.to_string_lossy()));
-        self.welcome.clear();
+        self.dismiss_welcome();
         cx.notify();
     }
 

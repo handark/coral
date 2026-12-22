@@ -1118,6 +1118,9 @@ impl TerminalView {
     }
 
     fn submit(&mut self, text: &str) {
+        if !text.trim().is_empty() {
+            self.dismiss_welcome();
+        }
         let bracketed = self.snapshot.as_ref().is_some_and(|s| s.bracketed_paste);
         // Ctrl+U first, in case anything was typed into zle before.
         let mut bytes = vec![0x15];
