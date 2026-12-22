@@ -35,6 +35,34 @@ pub enum Language {
     En,
 }
 
+impl Language {
+    /// The language a config file asks for, even when a mistake elsewhere in
+    /// it keeps the rest from being used.
+    pub fn in_file(path: &Path) -> Self {
+        std::fs::read_to_string(path).map_or(Self::Auto, |text| Self::in_text(&text))
+    }
+
+    fn in_text(text: &str) -> Self {
+        let mut section = "";
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                section = line.split('#').next().unwrap_or_default().trim();
+            } else if section == "[general]"
+                && let Some((key, value)) = line.split_once('=')
+                && key.trim() == "language"
+            {
+                let value = value.split('#').next().unwrap_or_default().trim();
+                return match value.trim_matches(['"', '\'']) {
+                    "es" => Self::Es,
+                    "en" => Self::En,
+                    _ => Self::Auto,
+                };
+            }
+        }
+        Self::Auto
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GeneralConfig {
@@ -489,6 +517,26 @@ pub fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_file_keeps_its_language() {
+        let of = Language::in_text;
+        assert_eq!(
+            of("[general]\nlanguage = \"en\"  # x\n[font]\nsize = \"big\""),
+            Language::En
+        );
+        assert_eq!(of("[font\n[general]\nlanguage='es'"), Language::Es);
+        assert_eq!(of("[font]\nlanguage = \"en\""), Language::Auto);
+        assert_eq!(of("[general]\n# language = \"en\""), Language::Auto);
+        assert_eq!(
+            Config::parse("[general]\nlanguage = \"en\"")
+                .unwrap()
+                .general
+                .language,
+            Language::En
+        );
+        assert!(Config::parse("[general]\nlanguage = \"fr\"").is_err());
+    }
 
     #[test]
     fn ai_provider_is_checked() {

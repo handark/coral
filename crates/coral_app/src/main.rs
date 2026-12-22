@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use coral_config::{Config, ConfigError};
+use coral_config::{Config, ConfigError, Language};
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui::{
@@ -200,9 +200,8 @@ pub fn ensure_config_file() -> std::path::PathBuf {
 }
 
 /// Uses the language config.toml asks for. Whether it changed.
-fn sync_language(config: &Config) -> bool {
-    use coral_config::Language;
-    let lang = match config.general.language {
+fn sync_language(wanted: Language) -> bool {
+    let lang = match wanted {
         Language::Auto => coral_i18n::system(),
         Language::Es => Lang::Es,
         Language::En => Lang::En,
@@ -213,14 +212,13 @@ fn sync_language(config: &Config) -> bool {
 }
 
 fn main() {
-    // The Mac's language first: reading config.toml may end in a message.
-    coral_i18n::set(coral_i18n::system());
     let path = coral_config::default_path();
+    // First, since reading the rest may end in a message.
+    sync_language(Language::in_file(&path));
     let (config, config_error) = match Config::load(&path) {
         Ok(c) => (c, None),
         Err(e) => (Config::default(), Some(e)),
     };
-    sync_language(&config);
     let restore = session_store::load(&session_store::default_path());
     history::init();
 
@@ -307,7 +305,7 @@ fn main() {
                 cx.update(|cx| {
                     if let Ok(c) = &result {
                         // Before anything draws or makes texts again.
-                        if sync_language(c) {
+                        if sync_language(c.general.language) {
                             cx.set_menus(act::menus());
                             cx.refresh_windows();
                         }
