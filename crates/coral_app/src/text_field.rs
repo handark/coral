@@ -99,6 +99,11 @@ impl TextField {
         self
     }
 
+    /// An accent waits for its letter.
+    pub fn composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
     pub fn text(&self) -> &str {
         self.buf.text()
     }

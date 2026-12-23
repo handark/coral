@@ -29,6 +29,8 @@ menu:
   rename_tab: "Rename Tab…"
   guide: "Coral Guide"
   report: "Report a Problem…"
+  save_favorite: "Save to Favorites…"
+  favorites: "Favorite Commands…"
 
 action:
   new_tab: "New Tab"
@@ -84,6 +86,9 @@ action:
   minimize: "Minimize Window"
   quit: "Quit Coral"
   ssh: "Connect via SSH to %{host}"
+  favorites: "Favorite Commands"
+  save_favorite: "Save Command to Favorites"
+  run_favorite: "Run “%{name}”"
 
 palette:
   name: "Command palette"
@@ -134,6 +139,8 @@ shortcuts:
   all_actions: "All actions"
   settings: "Settings"
   themes: "Themes"
+  favorites: "Favorite commands"
+  save_favorite: "Save to favorites"
 
 about:
   name: "About Coral"
@@ -222,11 +229,41 @@ block:
   copy_output: "Copy Output"
   rerun: "Run Again"
   explain: "✦ Explain"
+  running: "running"
+  save: "☆ Favorite"
+  saved: "★ Favorite"
 
 completions:
   name: "Suggestions"
   keys: "⇥ next · ↩ choose · esc close"
   position: "%{i} of %{total}"
+
+favorites:
+  title: "Favorite commands"
+  search: "Search by name or any part of the command"
+  count:
+    one: "1 favorite"
+    other: "%{n} favorites"
+  keys: "↩ run · ⌘↩ in a new tab · ⌘E edit · esc close"
+  none: "No favorites yet"
+  how: "Point at a command and click ☆ Favorite, or press ⌘⌥F to save the last one. You can also save them from the history (⌃R)."
+  no_match: "No matching favorites."
+  new_tab: "new tab"
+  is: "favorite"
+  edit: "Edit"
+  change: "Edit favorite"
+  save_title: "Save to favorites"
+  name: "Name"
+  name_hint: "How you want to find it"
+  command: "Command"
+  folder: "Folder"
+  always_in: "Always in %{folder}"
+  anywhere: "Wherever I am"
+  open_tab: "Open in a new tab"
+  open_tab_help: "For the ones that keep running, like a server."
+  save: "Save"
+  remove: "Remove from favorites"
+  unsaved: "Couldn’t save it: %{error}"
 
 history:
   name: "History"
@@ -240,7 +277,7 @@ history:
   count:
     one: "1 command"
     other: "%{n} commands"
-  keys: "↩ edit · ⌘↩ run · ⇥ change scope · esc close"
+  keys: "↩ edit · ⌘↩ run · ⌘⌥F favorite · ⇥ change scope · esc close"
 
 ago:
   now: "now"
@@ -312,6 +349,7 @@ log:
   history: "coral: history not available: %{error}"
   history_save: "coral: couldn’t save to the history: %{error}"
   history_import: "coral: couldn’t import ~/.zsh_history: %{error}"
+  favorites: "coral: couldn’t read the favorites: %{error}"
 
 assist:
   ssh_place: "%{place} (over ssh)"

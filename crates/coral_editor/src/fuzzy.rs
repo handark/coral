@@ -1,7 +1,8 @@
 //! Fuzzy matching for menus: every query character must appear in order.
 //! Prefix matches win, then matches at word starts and consecutive runs.
 
-fn fold(c: char) -> char {
+/// Lowercase and without its accent.
+pub fn fold(c: char) -> char {
     let c = c.to_lowercase().next().unwrap_or(c);
     match c {
         'á' | 'à' | 'ä' | 'â' => 'a',

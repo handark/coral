@@ -8,6 +8,8 @@ sobre GPUI y usa libghostty-vt para entender lo que imprimen los programas.
 - **Bloques:** cada comando y su salida son una unidad que puedes copiar,
   recorrer y explicar.
 - **Editor en el prompt:** colores, Tab, sugerencias de tu historial y Ctrl+R.
+- **Comandos favoritos:** guarda con un nombre los que repites (⌘⌥F) y
+  ejecútalos desde su lista (⌘⇧F), en su carpeta y en otra pestaña si quieres.
 - **IA opcional y de tu elección:** Claude, OpenAI, Gemini, cualquier
   servicio compatible con OpenAI, u Ollama en tu Mac sin que nada salga del
   equipo. Escribe `# lo que quieres hacer` o pulsa «Explicar» en un error.

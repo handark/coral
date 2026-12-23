@@ -1011,7 +1011,10 @@ fn plain(v: f64) -> String {
 }
 
 /// Anything the keyboard can reach: a ring when it does.
-fn control(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
+pub(crate) fn control(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
     let ui = theme().ui;
     div()
         .id(gpui::ElementId::from(id.into()))
@@ -1025,7 +1028,7 @@ fn control(id: impl Into<SharedString>, label: impl Into<SharedString>) -> State
         .focus_visible(|s| s.border_color(rgb(ui.focus)))
 }
 
-fn button(id: &'static str, label: &'static str) -> Stateful<Div> {
+pub(crate) fn button(id: &'static str, label: &'static str) -> Stateful<Div> {
     let ui = theme().ui;
     control(id, label)
         .px(px(10.0))
@@ -1037,11 +1040,11 @@ fn button(id: &'static str, label: &'static str) -> Stateful<Div> {
         .child(label)
 }
 
-fn seg() -> Div {
+pub(crate) fn seg() -> Div {
     div().flex().gap(px(2.0))
 }
 
-fn field_box(field: &Entity<TextField>) -> Div {
+pub(crate) fn field_box(field: &Entity<TextField>) -> Div {
     let ui = theme().ui;
     div()
         .flex_1()

@@ -22,6 +22,8 @@ struct Command {
     name: SharedString,
     /// The shortcut, or for an ssh host its address.
     keys: SharedString,
+    /// Also found by this text, which is not shown: a favorite's command.
+    also: SharedString,
     action: Box<dyn Fn() -> Box<dyn Action>>,
 }
 
@@ -30,6 +32,7 @@ macro_rules! cmd {
         Command {
             name: $name.into(),
             keys: $keys.into(),
+            also: "".into(),
             action: Box::new(|| Box::new($action)),
         }
     };
@@ -58,8 +61,25 @@ fn ssh_commands() -> Vec<Command> {
             Command {
                 name: t!("action.ssh", host = h.label).into(),
                 keys: h.detail.into(),
+                also: "".into(),
                 action: Box::new(move || Box::new(act::ConnectSsh { args: args.clone() })),
             }
+        })
+        .collect()
+}
+
+fn favorite_commands() -> Vec<Command> {
+    crate::favorites::all()
+        .iter()
+        .cloned()
+        .map(|favorite| Command {
+            name: t!("action.run_favorite", name = favorite.name).into(),
+            keys: "★".into(),
+            also: favorite.command.clone().into(),
+            action: Box::new(move || {
+                let favorite = favorite.clone();
+                Box::new(act::RunFavorite { favorite })
+            }),
         })
         .collect()
 }
@@ -87,6 +107,8 @@ fn commands() -> Vec<Command> {
         cmd!(t!("action.grow_down"), "⌘⌃↓", act::GrowDown),
         cmd!(t!("action.equalize"), "⌘⌃=", act::EqualizePanes),
         cmd!(t!("action.zoom_pane"), "⌘⇧↩", act::ToggleZoomPane),
+        cmd!(t!("action.favorites"), "⌘⇧F", act::ShowFavorites),
+        cmd!(t!("action.save_favorite"), "⌘⌥F", act::SaveFavorite),
         cmd!(t!("action.toggle_tabs"), "⌘\\", act::ToggleSidebar),
         cmd!(t!("action.find_output"), "⌘F", act::Find),
         cmd!(t!("action.copy_selection"), "⌘C", act::Copy),
@@ -173,6 +195,14 @@ pub fn score(name: &str, query: &str) -> Option<i32> {
     Some(score)
 }
 
+/// By name, or by any part of the text it is also known for, which counts
+/// less than a good match of the name.
+fn rank(name: &str, also: &str, query: &str) -> Option<i32> {
+    let q = fold(query.trim());
+    let hidden = (!q.is_empty() && fold(also).contains(&q)).then_some(q.chars().count() as i32 * 4);
+    score(name, query).max(hidden)
+}
+
 /// Rows the palette shows at once; the rest scroll.
 const VISIBLE: usize = 12;
 const ROW: f32 = 35.0;
@@ -224,7 +254,11 @@ impl Palette {
             selected: 0,
             top: 0,
             scroll_px: 0.0,
-            commands: commands().into_iter().chain(ssh_commands()).collect(),
+            commands: commands()
+                .into_iter()
+                .chain(favorite_commands())
+                .chain(ssh_commands())
+                .collect(),
         }
     }
 
@@ -233,7 +267,7 @@ impl Palette {
             .commands
             .iter()
             .enumerate()
-            .filter_map(|(i, c)| score(&c.name, &self.query).map(|s| (i, s)))
+            .filter_map(|(i, c)| rank(&c.name, &c.also, &self.query).map(|s| (i, s)))
             .collect();
         if !self.query.trim().is_empty() {
             m.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -501,6 +535,13 @@ mod tests {
         assert!(score("Nueva pestaña", "PESTANA").is_some());
         assert!(score("Ir al panel de abajo", "abajo").is_some());
         assert!(score("Pegar", "xyz").is_none());
+    }
+
+    #[test]
+    fn a_favorite_is_found_by_its_command() {
+        assert_eq!(rank("Pegar", "", "mysql"), None);
+        assert!(rank("Ejecutar «Proxy»", "proxy a:mysql?port=1", "MySQL?p").is_some());
+        assert!(rank("Ejecutar «Proxy»", "ls", "proxy") > rank("Otro", "ls proxy", "proxy"));
     }
 
     #[test]

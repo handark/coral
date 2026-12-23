@@ -29,6 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::actions as act;
 use crate::context_menu::Item;
+use crate::favorites::{self, Draft};
 use crate::history_panel::HistoryPanel;
 use crate::input::{KeyMods, Route, route};
 use crate::paint::{self, Layout, Overlays, rgb, rgba, selection_line};
@@ -101,6 +102,8 @@ pub enum TerminalEvent {
     Menu(gpui::Point<Pixels>, Vec<Item>),
     /// The AI needs a key: its settings.
     ConnectAi,
+    /// A command to keep as a favorite, or a favorite to change.
+    Favorite(Draft),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -201,6 +204,8 @@ pub struct TerminalView {
     _commands_task: Option<gpui::Task<()>>,
     /// Command to run as soon as the shell shows its first prompt.
     run_at_prompt: Option<String>,
+    /// It waits for a prompt newer than this block.
+    run_after: u64,
     /// Folders offered in a new tab.
     welcome: Vec<welcome::Folder>,
     _welcome_task: Option<gpui::Task<()>>,
@@ -328,6 +333,7 @@ impl TerminalView {
             _pause: None,
             _commands_task: None,
             run_at_prompt: None,
+            run_after: 0,
             welcome: Vec::new(),
             _welcome_task: None,
             typed_at: std::time::Instant::now(),
@@ -591,6 +597,7 @@ impl TerminalView {
                     act::CopyBlockCommand,
                 ),
                 Item::new(t!("action.rerun"), "⌘⌥R", self.at_prompt(), act::RerunBlock),
+                Item::new(t!("menu.save_favorite"), "⌘⌥F", true, act::SaveFavorite),
             ]);
             if b.failed() {
                 items.push(Item::new(
@@ -608,6 +615,14 @@ impl TerminalView {
             ));
         } else {
             items.push(Item::new(t!("menu.find"), "⌘F", true, act::Find));
+            // Over a program that is running: its command.
+            if row
+                .and_then(|r| self.block_at(r))
+                .is_some_and(|b| b.running() && !b.command.trim().is_empty())
+            {
+                let save = act::SaveFavorite;
+                items.push(Item::new(t!("menu.save_favorite"), "⌘⌥F", true, save));
+            }
         }
         items.extend([
             Item::Separator,
@@ -773,9 +788,11 @@ impl TerminalView {
             layout
                 .cell_at(ev.position)
                 .and_then(|(col, row)| self.screen_point(col, row))
-                .and_then(|p| self.block_at(p.row))
-                .filter(|b| b.end_row.is_some())
-                .map(|b| b.id)
+                .and_then(|p| Some((self.block_at(p.row)?, p.row)))
+                // While it runs, only over the command itself: the rest of
+                // the screen is the program's.
+                .filter(|(b, row)| b.end_row.is_some() || b.output_row.is_some_and(|o| *row < o))
+                .map(|(b, _)| b.id)
         } else {
             None
         };
@@ -1127,6 +1144,85 @@ impl TerminalView {
             self.run_at_prompt = Some(command);
         } else {
             self.session.type_input(format!("{command}\r").as_bytes());
+        }
+    }
+
+    fn last_block(&self) -> u64 {
+        let blocks = self.snapshot.as_deref().map(|s| &s.blocks);
+        blocks.and_then(|b| b.last()).map_or(0, |b| b.id)
+    }
+
+    /// The folder of the prompt, here or in the server.
+    fn prompt_folder(&self) -> Option<String> {
+        let snap = self.snapshot.as_deref()?;
+        snap.blocks.last()?.cwd.as_deref().map(file_url_path)
+    }
+
+    fn is_remote(&self) -> bool {
+        let snap = self.snapshot.as_deref();
+        snap.is_some_and(|s| s.shell.remote.is_some())
+    }
+
+    /// Runs a favorite in this pane, going to its folder first. False when
+    /// it cannot: a program is running, or the folder is not in this machine.
+    pub fn run_here(&mut self, command: &str, folder: Option<&str>) -> bool {
+        self.pull_snapshot();
+        if self.exited || !self.at_prompt() || (folder.is_some() && self.is_remote()) {
+            return false;
+        }
+        self.editor.reset();
+        self.history_panel = None;
+        self.editor_touched();
+        let Some(dir) = folder.filter(|d| self.prompt_folder().as_deref() != Some(*d)) else {
+            self.submit(command);
+            return true;
+        };
+        let after = self.last_block();
+        self.submit(&coral_editor::predict::cd_command(dir));
+        // In a folder that is gone, only the shell's complaint.
+        if std::path::Path::new(dir).is_dir() {
+            self.run_when_ready(command.to_owned());
+            self.run_after = after;
+        }
+        true
+    }
+
+    /// The form for `command`. What ran over ssh is tied to no folder: it
+    /// would not be one of this Mac.
+    fn favorite_draft(&self, command: &str, ran_in: Option<String>, stays: bool) -> Draft {
+        if self.is_remote() {
+            return Draft::of(command, None, None, false);
+        }
+        Draft::of(command, ran_in, self.prompt_folder(), stays)
+    }
+
+    fn favorite_block(&self, b: &BlockInfo) -> Draft {
+        // Still running, or stopped with Ctrl+C: it holds the terminal.
+        let stays = b.running() || b.exit == Some(130);
+        self.favorite_draft(&b.command, b.cwd.as_deref().map(file_url_path), stays)
+    }
+
+    fn favorite_entry(&self, e: &coral_history::Entry) -> Draft {
+        self.favorite_draft(&e.command, e.cwd.clone(), e.exit == Some(130))
+    }
+
+    /// ⌘⌥F: the command picked in the history or with ⌘↑, else what is
+    /// typed at the prompt, else the last one that ran.
+    fn save_favorite(&mut self, _: &act::SaveFavorite, _w: &mut Window, cx: &mut Context<Self>) {
+        self.pull_snapshot();
+        let typed = self.editor.buf.text().trim().to_owned();
+        let draft = if let Some(p) = &self.history_panel {
+            p.chosen().map(|e| self.favorite_entry(e))
+        } else if let Some(b) = self.selected() {
+            Some(self.favorite_block(&b))
+        } else if self.editing() && !typed.is_empty() {
+            Some(self.favorite_draft(&typed, self.prompt_folder(), false))
+        } else {
+            let last = self.command_blocks().into_iter().next_back();
+            last.map(|b| self.favorite_block(&b))
+        };
+        if let Some(d) = draft.filter(|d| !d.command.is_empty()) {
+            cx.emit(TerminalEvent::Favorite(d));
         }
     }
 
@@ -1513,8 +1609,11 @@ impl TerminalView {
             return None;
         }
         let b = snap.blocks.iter().find(|b| b.id == id)?.clone();
-        b.end_row?;
         let (start, _) = paint::block_span(&b, snap)?;
+        let running = b.running();
+        if running && (start < snap.viewport_top || b.command.trim().is_empty()) {
+            return None;
+        }
         let layout = *self.layout.borrow();
         let row = start.max(snap.viewport_top);
         if row >= snap.viewport_top + u32::from(snap.rows) {
@@ -1531,9 +1630,13 @@ impl TerminalView {
         let (icon, color) = match b.exit {
             Some(0) => ("✓", ui.success_bright),
             Some(_) => ("✕", ui.danger),
+            None if running => ("•", ui.accent_fg),
             None => ("•", ui.text_muted),
         };
         let mut status = String::new();
+        if running {
+            status.push_str(t!("block.running"));
+        }
         if let Some(code) = b.exit.filter(|c| *c != 0) {
             status.push_str(&t!("status.code", code = code));
         }
@@ -1553,7 +1656,7 @@ impl TerminalView {
             div()
                 .id(id)
                 .role(gpui::Role::Button)
-                .aria_label(label.trim_start_matches("✦ "))
+                .aria_label(label.trim_start_matches(['✦', '★', '☆', ' ']))
                 .px(px(6.0))
                 .py(px(2.0))
                 .rounded(px(r.icon))
@@ -1561,7 +1664,9 @@ impl TerminalView {
                 .hover(|s| s.bg(rgb(ui.bg_surface)).text_color(rgb(ui.text_primary)))
                 .child(label)
         };
-        let (b1, b2, b3, b4) = (b.clone(), b.clone(), b.clone(), b.clone());
+        let (b1, b2, b3, b4, b5) = (b.clone(), b.clone(), b.clone(), b.clone(), b.clone());
+        let cwd = b.cwd.as_deref().map(file_url_path);
+        let saved = favorites::find(&b.command, cwd.as_deref()).is_some();
         let failed = b.failed() && self.editing();
         let at_prompt = self.at_prompt();
         let spoken = t!(
@@ -1612,13 +1717,16 @@ impl TerminalView {
                         },
                     )),
                 )
-                .child(
-                    button("blk-copy-out", t!("block.copy_output")).on_click(cx.listener(
-                        move |v, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(v.block_output(&b2)));
-                        },
-                    )),
-                )
+                .when(!running, |d| {
+                    d.child(
+                        button("blk-copy-out", t!("block.copy_output")).on_click(cx.listener(
+                            move |v, _, _, cx| {
+                                let output = v.block_output(&b2);
+                                cx.write_to_clipboard(ClipboardItem::new_string(output));
+                            },
+                        )),
+                    )
+                })
                 .when(at_prompt, |d| {
                     d.child(button("blk-rerun", t!("block.rerun")).on_click(cx.listener(
                         move |v, _, _, cx| {
@@ -1626,6 +1734,20 @@ impl TerminalView {
                             cx.notify();
                         },
                     )))
+                })
+                .when(!b.command.trim().is_empty(), |d| {
+                    let label = if saved {
+                        t!("block.saved")
+                    } else {
+                        t!("block.save")
+                    };
+                    d.child(
+                        button("blk-favorite", label)
+                            .when(saved, |d| d.text_color(rgb(ui.accent_fg)))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                cx.emit(TerminalEvent::Favorite(v.favorite_block(&b5)));
+                            })),
+                    )
                 })
                 .when(failed, |d| {
                     d.child(
@@ -1646,34 +1768,6 @@ impl TerminalView {
             l.origin.x - l.bounds.origin.x + l.cell_w * f32::from(col),
             l.origin.y - l.bounds.origin.y + l.cell_h * f32::from(row),
         )
-    }
-
-    /// Text with some characters (by char index) drawn in the accent color.
-    fn highlighted(text: &str, matched: &[usize], base: gpui::Rgba, hit: gpui::Rgba) -> gpui::Div {
-        let mut row = div().flex().flex_none().whitespace_nowrap();
-        let mut run = String::new();
-        let mut run_hit = false;
-        let flush = |row: gpui::Div, run: &mut String, is_hit: bool| {
-            if run.is_empty() {
-                return row;
-            }
-            let t = std::mem::take(run);
-            row.child(
-                div()
-                    .text_color(if is_hit { hit } else { base })
-                    .when(is_hit, |d| d.font_weight(FontWeight::BOLD))
-                    .child(t),
-            )
-        };
-        for (i, ch) in text.chars().enumerate() {
-            let h = matched.contains(&i);
-            if h != run_hit {
-                row = flush(row, &mut run, run_hit);
-                run_hit = h;
-            }
-            run.push(ch);
-        }
-        flush(row, &mut run, run_hit)
     }
 
     /// The Tab menu, under the cursor (or above it near the bottom).
@@ -1766,7 +1860,7 @@ impl TerminalView {
                             .overflow_hidden()
                             .font_family(self.config.font.family.clone())
                             .text_size(px(13.0))
-                            .child(Self::highlighted(
+                            .child(highlighted(
                                 &c.label,
                                 &c.matched,
                                 rgb(if on { ui.text_primary } else { ui.text_body }),
@@ -1917,7 +2011,13 @@ impl TerminalView {
             if !when.is_empty() {
                 meta.push(when);
             }
+            let saved = favorites::find(&e.command, e.cwd.as_deref()).is_some();
+            let entry = e.clone();
             let mut spoken = first_line.to_owned();
+            if saved {
+                spoken.push_str(", ");
+                spoken.push_str(t!("favorites.is"));
+            }
             if e.exit.is_some_and(|c| c != 0) {
                 spoken.push_str(", ");
                 spoken.push_str(t!("history.failed"));
@@ -1929,6 +2029,7 @@ impl TerminalView {
             rows = rows.child(
                 div()
                     .id(("hist", pos))
+                    .group("hist-row")
                     .role(gpui::Role::ListBoxOption)
                     .aria_label(SharedString::from(spoken))
                     .aria_selected(on)
@@ -1964,7 +2065,7 @@ impl TerminalView {
                             .overflow_hidden()
                             .font_family(mono.clone())
                             .text_size(px(13.0))
-                            .child(Self::highlighted(
+                            .child(highlighted(
                                 first_line,
                                 matched,
                                 rgb(if on { ui.text_primary } else { ui.text_body }),
@@ -1984,6 +2085,32 @@ impl TerminalView {
                             .text_size(px(11.5))
                             .text_color(rgb(ui.text_muted))
                             .child(meta.join(" · ")),
+                    )
+                    .child(
+                        div()
+                            .id(("hist-star", pos))
+                            .role(gpui::Role::Button)
+                            .aria_label(if saved {
+                                t!("favorites.change")
+                            } else {
+                                t!("favorites.save_title")
+                            })
+                            .flex_none()
+                            .w(px(20.0))
+                            .text_center()
+                            .rounded(px(r.icon))
+                            .text_size(px(14.0))
+                            .text_color(rgb(if saved { ui.accent_fg } else { ui.text_muted }))
+                            // Always there, so the row does not move.
+                            .when(!saved && !on, |d| {
+                                d.opacity(0.0).group_hover("hist-row", |s| s.opacity(1.0))
+                            })
+                            .hover(|s| s.text_color(rgb(ui.accent_fg)))
+                            .child(if saved { "★" } else { "☆" })
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(TerminalEvent::Favorite(v.favorite_entry(&entry)));
+                            })),
                     )
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if let Some(p) = v.history_panel.as_mut() {
@@ -2681,6 +2808,44 @@ impl TerminalView {
     }
 }
 
+/// Text with some characters (by char index) drawn in the accent color.
+pub(crate) fn highlighted(
+    text: &str,
+    matched: &[usize],
+    base: gpui::Rgba,
+    hit: gpui::Rgba,
+) -> gpui::Div {
+    let mut row = div().flex().flex_none().whitespace_nowrap();
+    let mut run = String::new();
+    let mut run_hit = false;
+    let flush = |row: gpui::Div, run: &mut String, is_hit: bool| {
+        if run.is_empty() {
+            return row;
+        }
+        let t = std::mem::take(run);
+        row.child(
+            div()
+                .text_color(if is_hit { hit } else { base })
+                .when(is_hit, |d| d.font_weight(FontWeight::BOLD))
+                .child(t),
+        )
+    };
+    for (i, ch) in text.chars().enumerate() {
+        let h = matched.contains(&i);
+        if h != run_hit {
+            row = flush(row, &mut run, run_hit);
+            run_hit = h;
+        }
+        run.push(ch);
+    }
+    flush(row, &mut run, run_hit)
+}
+
+/// A folder as people read it: `~/src`.
+pub(crate) fn short_folder(dir: &str) -> String {
+    tildify(std::path::Path::new(dir))
+}
+
 fn chip(label: SharedString, dot: coral_theme::Rgb) -> impl IntoElement {
     let ui = theme().ui;
     div()
@@ -2712,6 +2877,7 @@ impl Render for TerminalView {
         self.record_history();
         self.sync_editor(cx);
         if self.editing()
+            && self.last_block() > self.run_after
             && let Some(cmd) = self.run_at_prompt.take()
         {
             self.submit(&cmd);
@@ -2875,6 +3041,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::rerun))
+            .on_action(cx.listener(Self::save_favorite))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::select_all))

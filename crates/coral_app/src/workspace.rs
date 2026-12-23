@@ -18,6 +18,9 @@ use gpui::{
 use crate::actions as act;
 use crate::confirm::{Answer, Confirm, Target};
 use crate::context_menu::{ContextMenu, Item, MenuEvent};
+use crate::favorite_form::FavoriteForm;
+use crate::favorites::{Draft, Favorite};
+use crate::favorites_panel::{FavoritesPanel, PanelEvent};
 use crate::paint::{rgb, rgba, selection_line};
 use crate::pane_tree::{Axis, Direction, Node, PaneId};
 use crate::session_store::{SavedTab, SavedWindow};
@@ -164,8 +167,14 @@ pub struct Workspace {
     _settings_sub: Option<Subscription>,
     /// The theme picker was opened from the settings: go back to them.
     back_to_settings: bool,
+    /// The favorite being changed was picked in the list: go back to it.
+    back_to_favorites: bool,
     shortcuts: Option<Entity<Shortcuts>>,
     _shortcuts_sub: Option<Subscription>,
+    favorites: Option<Entity<FavoritesPanel>>,
+    _favorites_sub: Option<Subscription>,
+    favorite_form: Option<Entity<FavoriteForm>>,
+    _favorite_form_sub: Option<Subscription>,
     palette: Option<Entity<crate::palette::Palette>>,
     _palette_sub: Option<Subscription>,
     theme_picker: Option<Entity<crate::theme_picker::ThemePicker>>,
@@ -207,8 +216,13 @@ impl Workspace {
             settings: None,
             _settings_sub: None,
             back_to_settings: false,
+            back_to_favorites: false,
             shortcuts: None,
             _shortcuts_sub: None,
+            favorites: None,
+            _favorites_sub: None,
+            favorite_form: None,
+            _favorite_form_sub: None,
             palette: None,
             _palette_sub: None,
             theme_picker: None,
@@ -273,6 +287,9 @@ impl Workspace {
                     TerminalEvent::Menu(at, items) => {
                         let items = items.iter().map(Item::copy).collect();
                         ws.open_menu(*at, items, window, cx);
+                    }
+                    TerminalEvent::Favorite(draft) => {
+                        ws.open_favorite_form(draft.clone(), window, cx);
                     }
                     TerminalEvent::ConnectAi => ws.open_settings(Section::Ai, window, cx),
                 },
@@ -636,6 +653,19 @@ impl Workspace {
             }
             return;
         }
+        if let Some(f) = &self.favorite_form {
+            f.update(cx, |f, cx| f.demo_step(step, cx));
+            return;
+        }
+        if let Some(p) = &self.favorites {
+            if let Some(text) = step.strip_prefix("type:") {
+                p.update(cx, |p, cx| p.insert(text, cx));
+            } else if let Some(key) = step.strip_prefix("key:") {
+                let plain = key.strip_prefix("cmd-");
+                p.update(cx, |p, cx| p.key(plain.unwrap_or(key), plain.is_some(), cx));
+            }
+            return;
+        }
         // `type:` while the palette is open goes to its search field.
         if let (Some(p), Some(text)) = (&self.palette, step.strip_prefix("type:")) {
             p.update(cx, |p, cx| p.insert(text, cx));
@@ -734,6 +764,97 @@ impl Workspace {
         self._settings_sub = None;
         self.shortcuts = None;
         self._shortcuts_sub = None;
+        self.favorites = None;
+        self._favorites_sub = None;
+        self.favorite_form = None;
+        self._favorite_form_sub = None;
+    }
+
+    // ---- favorite commands --------------------------------------------------
+
+    fn toggle_favorites(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm.is_some() || self.theme_picker.is_some() {
+            return;
+        }
+        let open = self.favorites.is_some();
+        self.close_light();
+        self.palette = None;
+        self._palette_sub = None;
+        if open {
+            self.focus_active(window, cx);
+            return;
+        }
+        let mono = self.config.font.family.clone().into();
+        let panel = cx.new(|cx| FavoritesPanel::new(mono, window, cx));
+        self._favorites_sub =
+            Some(
+                cx.subscribe_in(&panel, window, |ws, _, ev: &PanelEvent, window, cx| {
+                    ws.favorites = None;
+                    ws._favorites_sub = None;
+                    ws.focus_active(window, cx);
+                    match ev {
+                        PanelEvent::Dismiss => {}
+                        PanelEvent::Run(f, tab) => ws.run_favorite(f, *tab, window, cx),
+                        PanelEvent::Change(f) => {
+                            let here = ws.focused_cwd(cx);
+                            let here = here.map(|d| d.to_string_lossy().into_owned());
+                            ws.open_favorite_form(Draft::change(f, here), window, cx);
+                            ws.back_to_favorites = true;
+                        }
+                    }
+                }),
+            );
+        self.favorites = Some(panel);
+        cx.notify();
+    }
+
+    fn open_favorite_form(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm.is_some() {
+            return;
+        }
+        self.close_light();
+        self.back_to_favorites = false;
+        let mono = self.config.font.family.clone().into();
+        let form = cx.new(|cx| FavoriteForm::new(draft, mono, window, cx));
+        self._favorite_form_sub = Some(cx.subscribe_in(
+            &form,
+            window,
+            |ws, _, _: &crate::favorite_form::Close, window, cx| {
+                ws.favorite_form = None;
+                ws._favorite_form_sub = None;
+                ws.focus_active(window, cx);
+                if std::mem::take(&mut ws.back_to_favorites) {
+                    ws.toggle_favorites(window, cx);
+                }
+            },
+        ));
+        self.favorite_form = Some(form);
+        cx.notify();
+    }
+
+    /// In the focused pane if it is free, else in a new tab.
+    fn run_favorite(
+        &mut self,
+        f: &Favorite,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = f.cwd.as_deref();
+        if !(new_tab || f.new_tab)
+            && let Some(view) = self.focused_view().cloned()
+            && view.update(cx, |v, _| v.run_here(&f.command, folder))
+        {
+            self.focus_active(window, cx);
+            return;
+        }
+        let dir = folder.map(PathBuf::from).or_else(|| self.focused_cwd(cx));
+        let command = match folder {
+            // Never in another folder: the shell says this one is gone.
+            Some(d) if !std::path::Path::new(d).is_dir() => coral_editor::predict::cd_command(d),
+            _ => f.command.clone(),
+        };
+        self.open_tab_running(dir, command, window, cx);
     }
 
     // ---- context menu and shortcuts ---------------------------------------
@@ -1710,6 +1831,8 @@ impl Render for Workspace {
             && self.menu.is_none()
             && self.shortcuts.is_none()
             && self.settings.is_none()
+            && self.favorites.is_none()
+            && self.favorite_form.is_none()
             && self.renaming.is_none()
         {
             self.sync_focus(window, cx);
@@ -1828,6 +1951,10 @@ impl Render for Workspace {
                 cx.notify();
             }))
             .on_action(cx.listener(|ws, _: &act::CommandPalette, w, cx| ws.toggle_palette(w, cx)))
+            .on_action(cx.listener(|ws, _: &act::ShowFavorites, w, cx| ws.toggle_favorites(w, cx)))
+            .on_action(cx.listener(|ws, a: &act::RunFavorite, w, cx| {
+                ws.run_favorite(&a.favorite, false, w, cx);
+            }))
             .on_action(cx.listener(|ws, _: &act::SelectTheme, w, cx| ws.toggle_theme_picker(w, cx)))
             .on_action(cx.listener(|ws, _: &act::RenameTab, w, cx| ws.rename_tab(ws.active, w, cx)))
             .on_action(cx.listener(|ws, _: &act::OpenSettings, w, cx| {
@@ -1885,6 +2012,8 @@ impl Render for Workspace {
             .when_some(self.menu.clone(), |d, m| d.child(m))
             .when_some(self.settings.clone(), |d, s| d.child(s))
             .when_some(self.shortcuts.clone(), |d, s| d.child(s))
+            .when_some(self.favorites.clone(), |d, f| d.child(f))
+            .when_some(self.favorite_form.clone(), |d, f| d.child(f))
             .when_some(self.palette.clone(), |d, p| d.child(p))
             .when_some(self.theme_picker.clone(), |d, p| d.child(p))
             .when_some(self.about.clone(), |d, a| d.child(a))

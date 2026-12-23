@@ -267,6 +267,7 @@ mod tests {
         let is_key = |s: &str| {
             s.split_once('.').is_some_and(|(g, rest)| {
                 groups.contains(g)
+                    && s != "favorites.json"
                     && !matches!(rest, "toml" | "rs")
                     && rest
                         .chars()

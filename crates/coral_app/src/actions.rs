@@ -11,6 +11,13 @@ pub struct ConnectSsh {
     pub args: String,
 }
 
+/// Runs a favorite command.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = coral, no_json)]
+pub struct RunFavorite {
+    pub favorite: crate::favorites::Favorite,
+}
+
 actions!(
     coral,
     [
@@ -70,6 +77,8 @@ actions!(
         ToggleZoomPane,
         ToggleSidebar,
         CommandPalette,
+        ShowFavorites,
+        SaveFavorite,
         PreviousBlock,
         NextBlock,
         GoToLastError,
@@ -114,6 +123,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-cmd-c", CopyBlockOutput, t),
         KeyBinding::new("alt-cmd-c", CopyBlockCommand, t),
         KeyBinding::new("alt-cmd-r", RerunBlock, t),
+        KeyBinding::new("alt-cmd-f", SaveFavorite, t),
+        KeyBinding::new("shift-cmd-f", ShowFavorites, None),
         KeyBinding::new("shift-cmd-r", RenameTab, None),
         KeyBinding::new("cmd-/", ShowShortcuts, None),
         KeyBinding::new("cmd-end", ScrollToBottom, t),
@@ -202,6 +213,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action(t!("action.copy_command_output"), CopyBlockOutput),
             MenuItem::action(t!("action.copy_command"), CopyBlockCommand),
             MenuItem::action(t!("action.rerun"), RerunBlock),
+            MenuItem::action(t!("menu.save_favorite"), SaveFavorite),
         ]),
         Menu::new(t!("menu.view")).items([
             MenuItem::action(t!("action.bigger"), IncreaseFontSize),
@@ -222,6 +234,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action(t!("menu.zoom_pane"), ToggleZoomPane),
             MenuItem::action(t!("action.equalize"), EqualizePanes),
             MenuItem::action(t!("menu.palette"), CommandPalette),
+            MenuItem::action(t!("menu.favorites"), ShowFavorites),
             MenuItem::separator(),
             MenuItem::action(t!("action.full_screen"), ToggleFullScreen),
         ]),
