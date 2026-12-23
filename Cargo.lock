@@ -815,7 +815,7 @@ dependencies = [
 
 [[package]]
 name = "coral_ai"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "coral_i18n",
  "dirs",
@@ -827,7 +827,7 @@ dependencies = [
 
 [[package]]
 name = "coral_app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "coral_ai",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "coral_config"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "coral_i18n",
  "dirs",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "coral_editor"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "coral_i18n",
  "dirs",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "coral_history"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dirs",
  "rusqlite",
@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "coral_i18n"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rust-i18n",
  "sys-locale",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "coral_project"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "coral_i18n",
  "serde_json",
@@ -898,14 +898,14 @@ dependencies = [
 
 [[package]]
 name = "coral_search"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "unicode-width",
 ]
 
 [[package]]
 name = "coral_terminal"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "coral_theme",
  "coral_vt",
@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "coral_theme"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "coral_i18n",
  "dirs",
@@ -924,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "coral_vt"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "coral_theme",
  "libghostty-vt",
@@ -5002,7 +5002,7 @@ dependencies = [
 
 [[package]]
 name = "spike_alacritty"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alacritty_terminal",
  "coral_theme",
@@ -5011,7 +5011,7 @@ dependencies = [
 
 [[package]]
 name = "spike_common"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "coral_theme",
  "futures",
@@ -5024,7 +5024,7 @@ dependencies = [
 
 [[package]]
 name = "spike_ghostty"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "coral_theme",
  "libghostty-vt",
