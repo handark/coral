@@ -7,7 +7,7 @@
 
 use coral_i18n::{t, tn};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use coral_ai::{AiError, Receipt};
 use coral_project::Step;
@@ -128,17 +128,7 @@ impl TerminalView {
     }
 
     fn ai_context(&self) -> coral_ai::Context {
-        let recent: Vec<String> = self
-            .command_blocks()
-            .iter()
-            .rev()
-            .filter(|b| !b.command.trim().is_empty())
-            .take(8)
-            .map(|b| b.command.clone())
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
+        let recent = recent_commands(&self.command_blocks(), &self.ai_settings());
         if let Some((host, dir)) = &self.editor.remote {
             return coral_ai::Context {
                 cwd: t!("assist.ssh_place", place = format!("{host}:{dir}")),
@@ -655,6 +645,14 @@ impl TerminalView {
 
     /// «Explicar» on a failed command.
     pub(super) fn explain_block(&mut self, b: &BlockInfo, cx: &mut Context<Self>) {
+        let title = t!("assist.why", command = one_line(&b.command, 60));
+        // The pane may have left the excluded folder where this ran.
+        if ran_in_excluded(b, &self.ai_settings()) {
+            let e = AiError::Setup(t!("assist.excluded_command").into());
+            self.ai_failed(&Ask::Explain, title, e);
+            cx.notify();
+            return;
+        }
         let failure = coral_ai::Failure {
             command: b.command.clone(),
             exit: b.exit.unwrap_or(1),
@@ -662,7 +660,7 @@ impl TerminalView {
         };
         let job = Job {
             ask: Ask::Explain,
-            title: t!("assist.why", command = one_line(&b.command, 60)),
+            title,
             prompt: coral_ai::explain_prompt(&self.ai_context(), &failure),
         };
         self.selected_block = None;
@@ -1617,6 +1615,41 @@ fn ask_label(p: coral_ai::Provider) -> &'static str {
     }
 }
 
+/// Commands sent as context, at most.
+const RECENT: usize = 8;
+
+/// Whether the command ran inside a folder the AI must not see.
+fn ran_in_excluded(b: &BlockInfo, settings: &coral_ai::Settings) -> bool {
+    b.cwd
+        .as_deref()
+        .is_some_and(|d| coral_ai::is_excluded(settings, Path::new(&file_url_path(d))))
+}
+
+/// The last commands of the pane, newest last, without those that ran in an
+/// excluded folder or went into one. If folders are excluded, a command whose
+/// folder is unknown stays out too.
+fn recent_commands(blocks: &[BlockInfo], settings: &coral_ai::Settings) -> Vec<String> {
+    let private = |b: &BlockInfo| {
+        ran_in_excluded(b, settings) || (b.cwd.is_none() && !settings.excluded_dirs.is_empty())
+    };
+    let mut recent: Vec<String> = blocks
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(i, b)| {
+            !b.command.trim().is_empty()
+                && !private(b)
+                && !blocks
+                    .get(i + 1)
+                    .is_some_and(|next| ran_in_excluded(next, settings))
+        })
+        .take(RECENT)
+        .map(|(_, b)| b.command.clone())
+        .collect();
+    recent.reverse();
+    recent
+}
+
 /// What an AI request was for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Ask {
@@ -1686,6 +1719,62 @@ mod tests {
         assert_eq!(model_name("claude-sonnet-5-5"), "Claude Sonnet 5.5");
         assert_eq!(model_name("claude-opus-4-8"), "Claude Opus 4.8");
         assert_eq!(model_name("gpt-6-luna"), "gpt-6-luna");
+    }
+
+    fn ran(command: &str, cwd: Option<&str>) -> BlockInfo {
+        BlockInfo {
+            id: 1,
+            command: command.into(),
+            cwd: cwd.map(|d| format!("file://mac.local{d}")),
+            prompt_row: 0,
+            output_row: Some(1),
+            end_row: Some(2),
+            exit: Some(1),
+            duration: None,
+            started_at: None,
+        }
+    }
+
+    #[test]
+    fn commands_of_excluded_folders_are_not_context() {
+        let excluding = |dirs: &[&str]| coral_ai::Settings {
+            excluded_dirs: dirs.iter().map(|d| (*d).to_owned()).collect(),
+            ..Default::default()
+        };
+        let blocks = [
+            ran("git status", Some("/work/open")),
+            ran("cd ../client%20x", Some("/work/open")),
+            ran("./deploy acme", Some("/work/client%20x/app")),
+            ran("cd ../../open", Some("/work/client%20x/app")),
+            ran("who knows", None),
+            ran("npm test", Some("/work/open")),
+        ];
+        let secret = excluding(&["/work/client x"]);
+        assert_eq!(
+            recent_commands(&blocks, &secret),
+            ["git status", "npm test"]
+        );
+        assert!(ran_in_excluded(&blocks[2], &secret));
+        assert!(!ran_in_excluded(&blocks[5], &secret));
+        // Nothing excluded: all of them, as before.
+        assert_eq!(recent_commands(&blocks, &excluding(&[])).len(), 6);
+    }
+
+    #[test]
+    fn hidden_commands_do_not_use_up_the_context() {
+        let settings = coral_ai::Settings {
+            excluded_dirs: vec!["/secret".into()],
+            ..Default::default()
+        };
+        let mut blocks: Vec<_> = (0..10)
+            .map(|i| ran(&format!("echo {i}"), Some("/open")))
+            .collect();
+        blocks.extend((0..10).map(|_| ran("private", Some("/secret"))));
+        let recent = recent_commands(&blocks, &settings);
+        // «echo 9» is the one that went into the folder.
+        assert_eq!(recent.len(), RECENT);
+        assert_eq!(recent.first().unwrap(), "echo 1");
+        assert_eq!(recent.last().unwrap(), "echo 8");
     }
 
     #[test]

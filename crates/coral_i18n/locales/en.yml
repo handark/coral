@@ -362,6 +362,7 @@ assist:
   jump: "The matching folder you use the most. Press ↩ to go there."
   jump_source: "From your history, without AI"
   disabled: "AI is off. Turn it on in Settings (⌘,), in the AI section."
+  excluded_command: "This command ran in a folder excluded from AI, so it is not sent."
   preparing: "Preparing the question…"
   reading_output: "%{who} is reading the output…"
   asking: "Asking %{who}…"

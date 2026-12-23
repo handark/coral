@@ -16,7 +16,7 @@ pub mod redact;
 pub mod usage;
 
 use coral_i18n::{t, tn};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -243,15 +243,23 @@ fn keychain_key(provider: Provider) -> Option<String> {
     (out.status.success() && !key.is_empty()).then_some(key)
 }
 
-/// Whether `dir` is inside one of the excluded folders.
+/// Whether `dir` is inside one of the excluded folders, also when either is
+/// reached through a symbolic link.
 pub fn is_excluded(settings: &Settings, dir: &Path) -> bool {
+    if settings.excluded_dirs.is_empty() {
+        return false;
+    }
     let home = dirs::home_dir();
+    let real = dir.canonicalize().ok();
     settings.excluded_dirs.iter().any(|ex| {
         let ex = match (ex.strip_prefix("~/"), &home) {
             (Some(rest), Some(h)) => h.join(rest),
-            _ => ex.into(),
+            _ => PathBuf::from(ex),
         };
-        dir.starts_with(ex)
+        dir.starts_with(&ex)
+            || real
+                .as_ref()
+                .is_some_and(|r| ex.canonicalize().is_ok_and(|ex| r.starts_with(ex)))
     })
 }
 
@@ -702,6 +710,23 @@ mod tests {
         assert!(is_excluded(&s, Path::new("/work/secret/app")));
         assert!(!is_excluded(&s, Path::new("/work/secrets")));
         assert!(!is_excluded(&s, Path::new("/work")));
+    }
+
+    #[test]
+    fn a_link_to_an_excluded_folder_is_excluded_too() {
+        let root = std::env::temp_dir().join(format!("coral-excluded-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("secret/app")).unwrap();
+        std::fs::create_dir_all(root.join("open")).unwrap();
+        std::os::unix::fs::symlink(root.join("secret"), root.join("link")).unwrap();
+        let excluding = |name: &str| Settings {
+            excluded_dirs: vec![root.join(name).to_string_lossy().into_owned()],
+            ..Settings::default()
+        };
+        assert!(is_excluded(&excluding("secret"), &root.join("link/app")));
+        assert!(is_excluded(&excluding("link"), &root.join("secret/app")));
+        assert!(!is_excluded(&excluding("secret"), &root.join("open")));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -362,6 +362,7 @@ assist:
   jump: "La carpeta que más usas que coincide. Pulsa ↩ para ir."
   jump_source: "Desde tu historial, sin IA"
   disabled: "La IA está desactivada. Actívala en Ajustes (⌘,), en la sección IA."
+  excluded_command: "Este comando se ejecutó en una carpeta excluida de la IA, así que no se envía."
   preparing: "Preparando la pregunta…"
   reading_output: "%{who} está leyendo la salida…"
   asking: "Preguntando a %{who}…"
